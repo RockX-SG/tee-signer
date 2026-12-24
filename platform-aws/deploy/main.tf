@@ -534,6 +534,7 @@ resource "aws_instance" "node" {
   ami                    = var.ami_id
   instance_type          = var.instance_type
   subnet_id              = var.subnet_id
+  associate_public_ip_address = false
   iam_instance_profile   = aws_iam_instance_profile.parent.name
   key_name               = var.ssh_public_key == "" ? null : aws_key_pair.operator[0].key_name
   vpc_security_group_ids = [aws_security_group.node.id]

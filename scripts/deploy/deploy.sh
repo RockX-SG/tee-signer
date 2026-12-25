@@ -107,6 +107,8 @@ run_step() { # run_step 步骤名 节点标签（没有就给空串） [参数�
   fi
   if [ "${#ONLY[@]}" -gt 0 ]; then
     resume="$SCRIPT_DIR/deploy.sh -c $CONFIG --only $name $*"
+  elif [ "$name" = tf-apply ]; then
+    resume="$SCRIPT_DIR/deploy.sh -c $CONFIG --from tf-prepare --apply"
   else
     resume="$SCRIPT_DIR/deploy.sh -c $CONFIG --from $name${APPLY:+ --apply}"
   fi

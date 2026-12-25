@@ -36,7 +36,10 @@ for ((i = 0; i < N; i++)); do
   plan="$(ls -1d "$dir"/tfplan-[0-9]* 2>/dev/null | sort | tail -n 1 || true)"
   [ -n "$plan" ] || die "节点 $nk 的目录里没有 tfplan-*（$dir）"$'\n'"  → 先运行: $SCRIPT_DIR/tf-prepare.sh -c $CONFIG"
   [ "$plan" -nt "$dir/terraform.tfvars" ] ||
-    die "节点 $nk 的 plan（$plan）比 terraform.tfvars 旧，apply 它会应用过时的配置"$'\n'"  → 重新运行 tf-prepare"
+    die "节点 $nk 的 plan（$plan）比 terraform.tfvars 旧，apply 它会应用过时的配置"$'\n'"  → 重新运行: $SCRIPT_DIR/deploy.sh -c $CONFIG --from tf-prepare --apply"
+  if [ -e "$dir/terraform.tfstate" ] && [ "$dir/terraform.tfstate" -nt "$plan" ]; then
+    die "节点 $nk 的 plan（$plan）比 terraform.tfstate 旧（state 在生成 plan 之后已变动，Terraform 会拒绝 apply 旧 plan）"$'\n'"  → 重新从 tf-prepare 运行以生成新的 plan: $SCRIPT_DIR/deploy.sh -c $CONFIG --from tf-prepare --apply"
+  fi
   actions="$(terraform -chdir="$dir" show -json "$plan")" || die "terraform show -json 失败: $plan"
   PLANS+=("$plan")
   CHANGED+=(no)
@@ -76,7 +79,7 @@ if [ "$NEED_APPLY" -eq 1 ]; then
     log_info "terraform apply（节点 $nk）"
     if ! out="$(terraform -chdir="$dir" apply -input=false -no-color -auto-approve "${PLANS[$i]}" 2>&1)"; then
       printf '%s\n' "$out" | tail -n 40 >&2
-      die "terraform apply 失败（节点 $nk）"$'\n'"  → 修复原因后重跑 tf-prepare（它会生成新的 plan），再 --apply。"$'\n'"  → mainnet 上 CreateKey 被拒时: 这个角色需要 kms:CreateKey 和 bypass 锁定安全检查的权限（kms:BypassPolicyLockoutSafetyCheck）。"
+      die "terraform apply 失败（节点 $nk）"$'\n'"  → 修复原因后请从 tf-prepare 重跑（生成新的 plan）再 apply: $SCRIPT_DIR/deploy.sh -c $CONFIG --from tf-prepare --apply"$'\n'"  → mainnet 上 CreateKey 被拒时: 确认角色有 kms:CreateKey、kms:PutKeyPolicy 权限，且未被 SCP/策略用条件键 kms:BypassPolicyLockoutSafetyCheck 禁止。"
     fi
     printf '%s\n' "$out" | tail -n 15
   done

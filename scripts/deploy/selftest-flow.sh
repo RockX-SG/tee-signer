@@ -753,6 +753,14 @@ if step tf-apply e3 -c "$SB/config.yml" && :; then bad "tf-apply：没有终端�
 fi
 rm -f "$SB/state/plan-update-role"
 step tf-prepare e3q -c "$SB/config.yml" || bad "tf-prepare（恢复成没有变更的 plan）: $(tail -n 4 "$SB/logs/e3q")"
+# E3s state 比 plan 新（stale plan）时在确认前就拦住并提示 --from tf-prepare
+touch -d "+2 seconds" "$SB/out/deploy-calvin/terraform.tfstate"
+if step tf-apply e3s -c "$SB/config.yml" && :; then bad "tf-apply：plan 比 terraform.tfstate 旧时不该继续"; else
+  has "$SB/logs/e3s" "比 terraform.tfstate 旧" && has "$SB/logs/e3s" "--from tf-prepare --apply" &&
+    ok "tf-apply：plan 比 terraform.tfstate 旧时提前拒绝并提示 --from tf-prepare" ||
+    bad "tf-apply（stale plan）的提示不对: $(tail -n 6 "$SB/logs/e3s")"
+fi
+touch -r "$SB/out/deploy-calvin/terraform.tfvars" "$SB/out/deploy-calvin/terraform.tfstate"
 # 下面这些要有 C 里装好的实例和生成的配置。
 installed_checks() {
 # E4 服务在运行时，setup 不同

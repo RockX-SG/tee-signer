@@ -525,9 +525,15 @@ check_pcrs "$TMP/pcrs.txt" && ok "check_pcrs" || bad "check_pcrs"
 printf 'PCR0 %s\n' "$P0" >"$TMP/short.txt"
 if pcrs_file_ok "$TMP/short.txt"; then bad "pcrs_file_ok 该拒绝不完整的记录"; else ok "pcrs_file_ok 拒绝不完整的记录"; fi
 cp "$TMP/pcrs.txt" "$TMP/out/image_pcrs_aarch64_20260101-000000.txt"
+printf 'arch aarch64\n' >"$TMP/out/image_pcrs_aarch64_20260101-000000.meta.txt"
 cp "$TMP/pcrs.txt" "$TMP/out/image_pcrs_aarch64_20260102-000000.txt"
-if [ "$(PCRS_FILE_OPT="" OUT_DIR="$TMP/out" resolve_pcrs_file aarch64)" = "$TMP/out/image_pcrs_aarch64_20260102-000000.txt" ]; then
-  ok "resolve_pcrs_file 取最新的一份"
+printf 'arch aarch64\n' >"$TMP/out/image_pcrs_aarch64_20260102-000000.meta.txt"
+if [ "$(PCRS_FILE_OPT="" OUT_DIR="$TMP/out" resolve_pcrs_file aarch64 2>/dev/null)" = "$TMP/out/image_pcrs_aarch64_20260102-000000.txt" ] &&
+  [ ! -e "$TMP/out/image_pcrs_aarch64_20260101-000000.txt" ] &&
+  [ ! -e "$TMP/out/image_pcrs_aarch64_20260101-000000.meta.txt" ] &&
+  [ -s "$TMP/out/image_pcrs_aarch64_20260102-000000.txt" ] &&
+  [ -s "$TMP/out/image_pcrs_aarch64_20260102-000000.meta.txt" ]; then
+  ok "resolve_pcrs_file 取最新的一份并删除旧的 image_pcrs* 文件"
 else bad "resolve_pcrs_file"; fi
 if printf 'b\n' | put_file 0644 "$TMP/put.txt" >/dev/null && printf 'b\n' | put_file 0644 "$TMP/put.txt" >/dev/null 2>&1 &&
   [ "$(cat "$TMP/put.txt")" = b ]; then ok "put_file：不存在就写，相同就跳过"; else bad "put_file 的前两种情况"; fi

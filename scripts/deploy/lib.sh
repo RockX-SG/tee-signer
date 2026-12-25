@@ -327,7 +327,26 @@ check_pcrs() {
   pcrs_file_ok "$1" || die "PCR 文件要正好 3 行（PCR0/PCR1/PCR2 各一行 96 位小写十六进制）: $1"
 }
 
-# resolve_pcrs_file：--pcrs-file 指定的，或 $out_dir 里最新的一份。
+# prune_old_pcrs_files 保留的PCR文件路径：删除 $OUT_DIR 里其余的 image_pcrs_*.txt（含 .meta.txt）。
+# 只在保留文件位于 $OUT_DIR 时执行；日志输出到 stderr，避免污染 resolve_pcrs_file 的标准输出。
+prune_old_pcrs_files() {
+  local keep=$1 keep_real out_real keep_meta f
+  [ -n "${OUT_DIR:-}" ] && [ -d "$OUT_DIR" ] || return 0
+  keep_real="$(readlink -f "$keep")"
+  out_real="$(readlink -f "$OUT_DIR")"
+  [ "$(dirname "$keep_real")" = "$out_real" ] || return 0
+  keep_meta="${keep_real%.txt}.meta.txt"
+  for f in "$out_real"/image_pcrs_*.txt; do
+    [ -e "$f" ] || continue
+    if [ "$f" = "$keep_real" ] || [ "$f" = "$keep_meta" ]; then
+      continue
+    fi
+    rm -f -- "$f"
+    printf '[信息] 已清理旧的 PCR 记录: %s\n' "$f" >&2
+  done
+}
+
+# resolve_pcrs_file：--pcrs-file 指定的，或 $out_dir 里最新的一份；校验通过后清理其余旧的 image_pcrs* 文件。
 resolve_pcrs_file() {
   local arch=$1 f
   if [ -n "${PCRS_FILE_OPT:-}" ]; then
@@ -338,6 +357,7 @@ resolve_pcrs_file() {
     [ -n "$f" ] || die "$OUT_DIR 里没有 image_pcrs_${arch}_<时间>.txt"$'\n'"  → 先运行 build 步骤: $SCRIPT_DIR/build.sh -c $CONFIG"
   fi
   check_pcrs "$f"
+  prune_old_pcrs_files "$f"
   printf '%s\n' "$f"
 }
 

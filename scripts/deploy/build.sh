@@ -138,6 +138,7 @@ record_pcrs() {
     log_warn "PCR 与上一次的记录不同（$prev）：这是一个新镜像。"
     log_warn "mainnet 上已锁定的 KMS 密钥不会放行新镜像，换镜像的流程见 docs/upgrade.md；tf-prepare 不会改写已有节点的 PCR。"
   fi
+  prune_old_pcrs_files "$f"
   log_ok "PCR 已记录: $f"
   log_note "PCR0 $pcr_pcr0"
   log_note "PCR1 $pcr_pcr1"
@@ -149,6 +150,7 @@ record_pcrs() {
 check_source
 [ "$REBUILD" -eq 1 ] || find_reusable
 if [ -n "${REUSE_FILE:-}" ]; then
+  prune_old_pcrs_files "$REUSE_FILE"
   log_ok "复用已有的构建（提交 ${COMMIT:0:12} 的产物齐全），PCR 记录: $REUSE_FILE"
   log_note "要重新编译: $SCRIPT_DIR/build.sh -c $CONFIG --rebuild"
   exit 0

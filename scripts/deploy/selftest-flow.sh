@@ -730,11 +730,13 @@ fi
 rm -f "$SRC/untracked.txt"
 # E8 --rebuild，并且本地没有 nitro-cli 镜像
 touch "$SB/state/no-nitro-image"
-n_before="$(ls "$SB/out"/image_pcrs_"$HOST_ARCH"_*.txt | grep -vc '\.meta\.txt$')"
+old_pcrs="$(ls "$SB/out"/image_pcrs_"$HOST_ARCH"_*.txt | grep -v '\.meta\.txt$')"
 sleep 1
 if step build e8 -c "$SB/config.yml" --rebuild && has "$SB/logs/e8" "不带 NITRO_CLI_REUSE" && has "$SB/logs/e8" "PCR 已记录" &&
-  ! has "$SB/logs/e8" "PCR 与上一次的记录不同" && [ "$(ls "$SB/out"/image_pcrs_"$HOST_ARCH"_*.txt | grep -vc '\.meta\.txt$')" -eq $((n_before + 1)) ]; then
-  ok "build --rebuild：重新编译，没有 nitro-cli 镜像时退回联网构建，记下新的 PCR 记录（内容相同）"
+  ! has "$SB/logs/e8" "PCR 与上一次的记录不同" &&
+  [ "$(ls "$SB/out"/image_pcrs_"$HOST_ARCH"_*.txt | grep -vc '\.meta\.txt$')" -eq 1 ] &&
+  [ ! -e "$old_pcrs" ] && [ ! -e "${old_pcrs%.txt}.meta.txt" ]; then
+  ok "build --rebuild：重新编译，记下新的 PCR 记录并清理旧的 image_pcrs* 文件"
 else bad "build --rebuild: $(grep -v '^\s*$' "$SB/logs/e8" | tail -n 8)"; fi
 rm -f "$SB/state/no-nitro-image"
 # E2 plan 会重建 KMS 密钥

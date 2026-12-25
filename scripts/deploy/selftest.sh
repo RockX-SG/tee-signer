@@ -47,8 +47,6 @@ slashing_log_min_lock_days: 30
 fee_recipients: ["0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"]
 withdrawal_credentials: "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359"
 out_dir: "$TMP/out"
-git_url: https://github.com/RockX-SG/tee-signer.git
-git_branch: main
 max_keys: 1024
 nodes:
   - node_key: calvin
@@ -159,6 +157,7 @@ def loaded(obj):
     assert not errs, errs
     return config.derive(cfg)
 c = loaded(base)
+assert c["src_dir"] == os.path.abspath(os.path.join(sys.argv[1], "..", ".."))
 assert c["tf_dir"][1] == c["out_dir"] + "/deploy-ivy"
 assert c["parent_role_name"][0] == "signer-parent-calvin"
 assert c["node_region"] == ["eu-west-3", "us-east-1", "eu-west-3", "eu-west-3"]
@@ -205,7 +204,9 @@ cases = [
     ("out_dir", dict(out_dir="relative/path"), "绝对路径"),
     ("vCPU 奇数", dict(arch="x86_64", enclave_cpu_count=3), "偶数"),
     ("未知项", dict(terrafom_deploy_dirs=[]), "未知的配置项"),
-    ("占位符", dict(git_branch="<分支>"), "占位符"),
+    ("已移除的 git_url", dict(git_url="https://github.com/RockX-SG/tee-signer.git"), "未知的配置项"),
+    ("已移除的 git_branch", dict(git_branch="main"), "未知的配置项"),
+    ("占位符", dict(out_dir="/<输出目录>"), "占位符"),
 ]
 for name, kw, want in cases:
     got = change(**kw)
@@ -248,7 +249,7 @@ got = errors(d)
 assert all(s in got for s in ("至少是 2", "不能大于 slashing_log_min_lock_days", "区域名不对")), got
 print("配置校验通过（%d 条规则）" % (len(cases) + len(node_cases)))
 PY
-)"; then ok "配置校验：合法配置、35 条规则、缺项、重复 key（顶层与节点内）、语法错误、多个错误一起报"; else bad "配置校验: $out"; fi
+)"; then ok "配置校验：合法配置、37 条规则、缺项、重复 key（顶层与节点内）、语法错误、多个错误一起报"; else bad "配置校验: $out"; fi
 "$PYTHON" "$SCRIPT_DIR/config.py" example "$TMP/example.yml" >/dev/null 2>&1 || bad "example 写不了文件"
 if "$PYTHON" "$SCRIPT_DIR/config.py" example "$TMP/example.yml" >/dev/null 2>&1; then
   bad "example 不该覆盖已有文件"
@@ -453,8 +454,6 @@ slashing_log_min_lock_days: 365
 fee_recipients: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
 withdrawal_credentials: "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359"
 out_dir: "$TMP/out"
-git_url: https://github.com/RockX-SG/tee-signer.git
-git_branch: main
 nodes:
   - node_key: calvin
     region: eu-west-3

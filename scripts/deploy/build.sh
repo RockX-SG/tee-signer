@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 步骤 3.2：克隆（或更新）源码，编译 runner、signer-admin 和 Nitro enclave 镜像（EIF），
+# 步骤 3.2：在当前源码仓库编译 runner、signer-admin 和 Nitro enclave 镜像（EIF），
 # 把 PCR0–PCR2 记到 $out_dir/image_pcrs_<arch>_<时间>.txt。plan.md 第 3.2 条。
 #
 # 用法: build.sh -c CONFIG [--rebuild]      --rebuild：不问有没有现成的构建，重新编译
@@ -29,51 +29,29 @@ SRC="$(cfg src_dir)"
 ARCH="$(cfg arch)"
 HOST_ARCH="$(cfg host_arch)"
 NETWORK="$(cfg network)"
-GIT_URL="$(cfg git_url)"
-GIT_BRANCH="$(cfg git_branch)"
 NITRO_DIR="$(cfg nitro_dir)"
 TARGET_BIN="$(cfg target_bin_dir)"
 HOST_BIN="$(cfg host_bin_dir)"
 
 for c in git make docker go "$PYTHON"; do need_cmd "$c"; done
 
-# ---- 源码：克隆，或把已有的检出更新到 git_branch 在远端的位置 ----
+# ---- 源码：核对当前仓库目录（不克隆、不切换分支），工作区须干净 ----
 COMMIT=""
-update_source() {
-  local cur dirty sha local_sha
-  mkdir -p "$OUT_DIR/src"
-  if [ -d "$SRC/.git" ]; then
-    cur="$(git -C "$SRC" remote get-url origin)" || die "读不了 $SRC 的 remote"
-    [ "$cur" = "$GIT_URL" ] ||
-      die "$SRC 是从别的地址克隆的（$cur），与配置的 git_url 不同（$GIT_URL）"$'\n'"  → 把 $SRC 移走，或改 config.yml 的 git_url"
-    # 编译自己的产物 build/ 和 logs/ 不算：仓库的 .gitignore 通常忽略它们，但不依赖这一点。
-    dirty="$(git -C "$SRC" status --porcelain -- . ':(exclude)build' ':(exclude)logs')"
-    [ -z "$dirty" ] ||
-      die "源码目录里有未提交或未跟踪的文件，脚本不会动它们，而编译结果会因此与仓库里的代码不同:"$'\n'"$dirty"$'\n'"  → 提交、暂存（git stash）或移走这些文件后重跑"
-    git -C "$SRC" fetch --prune origin ||
-      die "git fetch 失败: $GIT_URL"$'\n'"  → 检查网络，以及这个地址需要的凭证（ssh 密钥或 token）"
-  elif [ -e "$SRC" ]; then
-    die "$SRC 已经存在，但不是 git 仓库"$'\n'"  → 把它移走后重跑"
-  else
-    log_info "克隆 $GIT_URL → $SRC"
-    git clone -- "$GIT_URL" "$SRC" ||
-      die "git clone 失败: $GIT_URL"$'\n'"  → 检查地址、网络，以及这个地址需要的凭证（ssh 密钥或 token）"
-  fi
-  # 用远端分支的最新提交（detached HEAD），这样构建的 commit 是确定的；
-  # 本地分支与远端不一致时不替用户决定用哪个。tag、commit id 也可以写在 git_branch 里。
-  sha="$(git -C "$SRC" rev-parse --verify --quiet "refs/remotes/origin/$GIT_BRANCH^{commit}" || true)"
-  if [ -n "$sha" ]; then
-    local_sha="$(git -C "$SRC" rev-parse --verify --quiet "refs/heads/$GIT_BRANCH" || true)"
-    if [ -n "$local_sha" ] && [ "$local_sha" != "$sha" ]; then
-      die "$SRC 里的本地分支 $GIT_BRANCH 与 origin/$GIT_BRANCH 不一致（$local_sha 对 $sha）"$'\n'"  → 手动处理这个分支（推送、重置或改名）后重跑"
-    fi
-  else
-    sha="$(git -C "$SRC" rev-parse --verify --quiet "$GIT_BRANCH^{commit}" || true)"
-    [ -n "$sha" ] || die "在 $GIT_URL 里找不到分支或版本: $GIT_BRANCH"$'\n'"  → 检查 config.yml 的 git_branch"
-  fi
-  git -C "$SRC" checkout --quiet --detach "$sha" || die "git checkout $GIT_BRANCH 失败"
-  COMMIT="$sha"
-  log_info "源码就绪: $SRC，$GIT_BRANCH 的提交 ${COMMIT:0:12}"
+GIT_REF=""
+check_source() {
+  local dirty
+  [ -d "$SRC/.git" ] || [ -f "$SRC/.git" ] ||
+    die "当前源码目录不是 git 仓库: $SRC"$'\n'"  → 先克隆 tee-signer 仓库并切换到目标分支，再运行仓库内的 scripts/deploy/deploy.sh"
+  [ -f "$SRC/Makefile" ] && [ -f "$SRC/scripts/build-runner.sh" ] && [ -f "$SRC/scripts/nitro-eif.sh" ] &&
+    [ -f "$SRC/platform-aws/deploy/main.tf" ] ||
+    die "当前源码目录不完整（缺少 Makefile、scripts/build-runner.sh、scripts/nitro-eif.sh 或 platform-aws/deploy/main.tf）: $SRC"
+  # 编译自己的产物 build/ 和 logs/ 不算：仓库的 .gitignore 通常忽略它们，但不依赖这一点。
+  dirty="$(git -C "$SRC" status --porcelain -- . ':(exclude)build' ':(exclude)logs')"
+  [ -z "$dirty" ] ||
+    die "源码目录里有未提交或未跟踪的文件，脚本不会动它们，而编译结果会因此与仓库里的代码不同:"$'\n'"$dirty"$'\n'"  → 提交、暂存（git stash）或移走这些文件后重跑"
+  COMMIT="$(git -C "$SRC" rev-parse --verify HEAD)" || die "读不了当前仓库的 HEAD 提交: $SRC"
+  GIT_REF="$(git -C "$SRC" symbolic-ref --short HEAD 2>/dev/null || echo detached)"
+  log_info "源码就绪: $SRC，当前 $GIT_REF，提交 ${COMMIT:0:12}"
 }
 
 # ---- 现成的构建能不能复用 ----
@@ -104,6 +82,7 @@ find_reusable() {
     f="${meta%.meta.txt}.txt"
     grep -qx "network $NETWORK" "$meta" || continue
     grep -qx "commit $COMMIT" "$meta" || continue
+    grep -qx "src_dir $SRC" "$meta" || continue
     pcrs_file_ok "$f" || continue
     artifacts_ok || continue
     [ "$(sha256_of "$NITRO_DIR/runner-$ARCH.eif")" = "$(sed -n 's/^eif_sha256 //p' "$meta")" ] || continue
@@ -149,7 +128,7 @@ record_pcrs() {
   [ ! -e "$f" ] && [ ! -e "$meta" ] || die "要写的记录文件已存在: $f"
   printf 'PCR0 %s\nPCR1 %s\nPCR2 %s\n' "$pcr_pcr0" "$pcr_pcr1" "$pcr_pcr2" | write_owned 0644 "$f"
   {
-    printf 'arch %s\nnetwork %s\ncommit %s\ngit_url %s\ngit_branch %s\n' "$ARCH" "$NETWORK" "$COMMIT" "$GIT_URL" "$GIT_BRANCH"
+    printf 'arch %s\nnetwork %s\ncommit %s\ngit_ref %s\n' "$ARCH" "$NETWORK" "$COMMIT" "$GIT_REF"
     printf 'eif_sha256 %s\neif %s\nsrc_dir %s\nnitro_dir %s\n' "$(sha256_of "$NITRO_DIR/runner-$ARCH.eif")" \
       "$NITRO_DIR/runner-$ARCH.eif" "$SRC" "$NITRO_DIR"
     printf 'built_at %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -167,7 +146,7 @@ record_pcrs() {
   log_note "提交: $COMMIT"
 }
 
-update_source
+check_source
 [ "$REBUILD" -eq 1 ] || find_reusable
 if [ -n "${REUSE_FILE:-}" ]; then
   log_ok "复用已有的构建（提交 ${COMMIT:0:12} 的产物齐全），PCR 记录: $REUSE_FILE"

@@ -100,10 +100,12 @@ def parse_config(text, path):
 REQUIRED = [
     "arch", "network", "mode", "threshold_n", "threshold_m", "approvers", "approvals_needed",
     "slashing_log_min_lock_days", "fee_recipients", "withdrawal_credentials", "out_dir",
-    "git_url", "git_branch", "nodes",
+    "nodes",
 ]
 OPTIONAL = ["max_keys", "gateway_listen", "enclave_cpu_count", "enclave_memory_mib"]
 KNOWN = set(REQUIRED) | set(OPTIONAL)
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
 NODE_REQUIRED = [
     "node_key", "region", "instance_type", "ami_id", "subnet_id",
@@ -117,8 +119,7 @@ CHANGE_DELAY = {"mainnet": 172800, "hoodi": 120}
 MIN_LOCK_DAYS_PROD = 7
 BURN_ADDRESS = "0x000000000000000000000000000000000000dead"
 
-STR_KEYS = ["arch", "network", "mode", "withdrawal_credentials", "out_dir",
-            "git_url", "git_branch", "gateway_listen"]
+STR_KEYS = ["arch", "network", "mode", "withdrawal_credentials", "out_dir", "gateway_listen"]
 INT_KEYS = ["threshold_n", "threshold_m", "approvals_needed", "slashing_log_min_lock_days",
             "max_keys", "enclave_cpu_count", "enclave_memory_mib"]
 LIST_KEYS = ["approvers"]
@@ -169,11 +170,6 @@ def _check_cidr(s, where, errs):
         return
     if net.version != 4:
         errs.append("%s: 只支持 IPv4 网段" % where)
-
-
-def _repo_name(url):
-    name = url.rstrip("/").rsplit("/", 1)[-1]
-    return re.sub(r"\.git$", "", name, flags=re.IGNORECASE)
 
 
 def validate(data, lines):
@@ -249,14 +245,6 @@ def validate(data, lines):
             errs.append("%s: 必须是绝对路径（以 / 开头）" % where("out_dir"))
         else:
             cfg["out_dir"] = os.path.normpath(cfg["out_dir"])
-    if "git_url" in cfg:
-        u = cfg["git_url"]
-        if not re.match(r"^(https://|ssh://|git@|[-A-Za-z0-9_.]+@|file://|/)", u):
-            errs.append("%s: 需要是 git clone 能用的地址，如 https://…/tee-signer.git 或 git@…:…/tee-signer.git" % where("git_url"))
-        elif not re.fullmatch(r"[\w.-]+", _repo_name(u)):
-            errs.append("%s: 从地址里取不出仓库短名" % where("git_url"))
-    if "git_branch" in cfg and cfg["git_branch"].startswith("-"):
-        errs.append("%s: 不能以 - 开头" % where("git_branch"))
     if "gateway_listen" in cfg and not re.fullmatch(
             r"([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\]|(\d{1,3}\.){3}\d{1,3}):[0-9]{1,5}", cfg["gateway_listen"]):
         errs.append("%s: 需要是 主机:端口，如 127.0.0.1:19000" % where("gateway_listen"))
@@ -444,7 +432,7 @@ def derive(cfg):
     cfg["prod"] = cfg["network"] == "mainnet"
     cfg["nitro_suffix"] = "-hoodi" if cfg["network"] == "hoodi" else ""
     out_dir = cfg["out_dir"]
-    src = out_dir + "/src/" + _repo_name(cfg["git_url"])
+    src = REPO_ROOT
     cfg["src_dir"] = src
     cfg["nitro_dir"] = src + "/build/nitro" + cfg["nitro_suffix"]
     cfg["target_bin_dir"] = src + "/build/" + cfg["arch"] + "/bin"
@@ -560,12 +548,8 @@ fee_recipients: ["0x<40位十六进制地址>"]
 # setup 里会变成 0x01 + 11 个 00 字节 + 这个地址（32 字节的 withdrawal credentials）。
 withdrawal_credentials: "0x<40位十六进制地址>"
 
-# 输出目录（绝对路径）。源码、PCR 记录、各节点的 terraform 目录、证书、凭据、setup、gateway 配置都在这里。
+# 输出目录（绝对路径）。PCR 记录、各节点的 terraform 目录、证书、凭据、setup、gateway 配置都在这里。
 out_dir: "/secure/tee-signer-deploy"
-
-# 从哪里克隆源码，切换到哪个分支。构建产物、链文件、signer-admin 都取自这份源码。
-git_url: "https://github.com/<组织>/tee-signer.git"
-git_branch: "<分支>"
 
 # slashing 日志的最短锁定天数（写进 setup 的 slashing_log_min_lock_days）。mainnet 至少 7。
 slashing_log_min_lock_days: 30

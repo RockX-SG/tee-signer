@@ -42,6 +42,8 @@ has() { tr -d '\r' <"$1" | grep -qF -- "$2"; } # has 日志文件 一段文字
 clean() { ! tr -d '\r' <"$1" | grep -q '^\[错误\]'; } # 日志里没有 [错误] 行
 sha() { sha256sum <"$1" | cut -d' ' -f1; }
 
+RUN_DIR="$SCRIPT_DIR"
+
 # run 日志名 [环境…] -- 参数…：在沙盒里跑 deploy.sh，输出进 $SB/logs/日志名。
 # DEPLOY_NO_TTY=1：需要确认的地方一律按「没有终端」处理，测试不会停下来等人。
 run() {
@@ -54,18 +56,18 @@ run() {
     # 给一个伪终端，把「y」喂给确认提示（真实的确认路径）。
     local cmd a path
     path="$SB/bin:$PATH"
-    cmd="env PATH=$(printf '%q' "$path") HOME=$(printf '%q' "$SB/home") SANDBOX=$(printf '%q' "$SB") $(printf '%q' "$SCRIPT_DIR/deploy.sh")"
+    cmd="env PATH=$(printf '%q' "$path") HOME=$(printf '%q' "$SB/home") SANDBOX=$(printf '%q' "$SB") $(printf '%q' "$RUN_DIR/deploy.sh")"
     for a in "$@"; do cmd+=" $(printf '%q' "$a")"; done
     printf 'y\n' | timeout 900 script -qfec "$cmd" /dev/null >>"$log" 2>&1 || return $?
     return 0
   fi
   env PATH="$SB/bin:$PATH" HOME="$SB/home" SANDBOX="$SB" DEPLOY_NO_TTY=1 "${envs[@]}" \
-    "$SCRIPT_DIR/deploy.sh" "$@" >>"$log" 2>&1 </dev/null || return $?
+    "$RUN_DIR/deploy.sh" "$@" >>"$log" 2>&1 </dev/null || return $?
   return 0
 }
 # step 脚本名 日志名 参数…：单独跑一个步骤脚本（同样在沙盒里，没有终端）。
 step() {
-  local s="$SCRIPT_DIR/$1.sh" log="$SB/logs/$2"
+  local s="$RUN_DIR/$1.sh" log="$SB/logs/$2"
   shift 2
   : >"$log"
   env PATH="$SB/bin:$PATH" HOME="$SB/home" SANDBOX="$SB" DEPLOY_NO_TTY=1 \
@@ -623,10 +625,12 @@ for c in hoodi mainnet; do
   cp "$SCRIPT_DIR/../../governance/chains/$c.json" "$REPO/governance/chains/$c.json"
 done
 printf 'package main\n' >"$REPO/signer-admin/cmd/setup-tool/main.go"
+mkdir -p "$REPO/scripts/deploy"
+cp -a "$SCRIPT_DIR"/*.sh "$SCRIPT_DIR"/*.py "$SCRIPT_DIR/requirements.txt" "$REPO/scripts/deploy/"
 git -C "$REPO" init -q -b main
 git -C "$REPO" -c user.name=selftest -c user.email=selftest@example.invalid add -A
 git -C "$REPO" -c user.name=selftest -c user.email=selftest@example.invalid commit -q -m "stub source tree for selftest-flow"
-git -C "$REPO" remote add origin "$REPO"
+RUN_DIR="$REPO/scripts/deploy"
 ok "假的源码仓库: $REPO"
 
 # ---- 配置 ----
@@ -645,8 +649,6 @@ slashing_log_min_lock_days: 30
 fee_recipients: ["0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"]
 withdrawal_credentials: "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359"
 out_dir: "$SB/out"
-git_url: "$REPO"
-git_branch: main
 nodes:
   - node_key: calvin
     region: eu-west-3
@@ -706,7 +708,7 @@ else bad "--apply: $(grep -v '^\s*$' "$SB/logs/c" | tr -d '\r' | tail -n 14)"; f
 section "D. 整条流程再跑一遍：每一步都跳过，已有的文件不被改写"
 snap() { # 产物文件的校验和（不含日志、plan 文件、暂存目录这类每次都会重写的）
   # go 的遥计计数（home/.config）和 git 的内部文件每次运行都会变，不属于产物。
-  (cd "$SB" && find out remote home -type f ! -path '*/.git/*' ! -path 'home/.config/*' ! -path 'out/logs/*' ! -path '*/.terraform*' ! -name 'tfplan-*' \
+  (cd "$SB" && find out remote home tee-signer.git/build -type f ! -path '*/.git/*' ! -path 'home/.config/*' ! -path 'out/logs/*' ! -path '*/.terraform*' ! -name 'tfplan-*' \
     ! -name 'plan-*' ! -name 'gen-*' ! -path 'out/stage/*' ! -name '.deploy.lock' ! -name '*.stub' ! -path '*/home/signer-stage-*' \
     ! -name 'aws.log' -print0 | sort -z | xargs -0 sha256sum)
 }
@@ -728,7 +730,7 @@ else bad "重复运行: $(grep -v '^\s*$' "$SB/logs/d" | tail -n 12)"; fi
 
 # ---------------------------------------------------------------- E.
 section "E. 保护逻辑"
-SRC="$SB/out/src/tee-signer"
+SRC="$REPO"
 # E1 脏的源码目录
 echo dirty >"$SRC/untracked.txt"
 if step build e1 -c "$SB/config.yml" && :; then bad "build：源码目录不干净时不该继续"; else
@@ -817,6 +819,9 @@ fi
 
 # ---------------------------------------------------------------- F.
 section "F. mainnet + single 模式"
+REPO_MAIN="$SB/tee-signer-main.git"
+git clone -q "$REPO" "$REPO_MAIN"
+RUN_DIR="$REPO_MAIN/scripts/deploy"
 cat >"$SB/config-main.yml" <<YML
 arch: $HOST_ARCH
 network: mainnet
@@ -829,8 +834,6 @@ slashing_log_min_lock_days: 365
 fee_recipients: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
 withdrawal_credentials: "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359"
 out_dir: "$SB/out-main"
-git_url: "$REPO"
-git_branch: main
 nodes:
   - node_key: solo
     region: eu-west-3
@@ -845,7 +848,7 @@ YML
 # aws 的桩件按 config.yml 判断架构；两个配置的架构相同。
 if run f PTY -- -c "$SB/config-main.yml" --apply && clean "$SB/logs/f" && has "$SB/logs/f" "mainnet：key_policy_locked = true"; then
   check "tfvars 里 key_policy_locked = true" "grep -qxF 'key_policy_locked = true                   # hoodi设置false；mainnet必须 true' $SB/out-main/deploy-solo/terraform.tfvars"
-  check "构建产物在 build/nitro（不是 nitro-hoodi）" "[ -n \"\$(ls $SB/out-main/image_pcrs_${HOST_ARCH}_*.txt)\" ] && [ -s $SB/out-main/src/tee-signer/build/nitro/runner-$HOST_ARCH.eif ] && [ ! -d $SB/out-main/src/tee-signer/build/nitro-hoodi ]"
+  check "构建产物在 build/nitro（不是 nitro-hoodi）" "[ -n \"\$(ls $SB/out-main/image_pcrs_${HOST_ARCH}_*.txt)\" ] && [ -s $REPO_MAIN/build/nitro/runner-$HOST_ARCH.eif ] && [ ! -d $REPO_MAIN/build/nitro-hoodi ]"
   check "cluster.conf：signing_mode = single、change_delay_seconds = 172800" "grep -qxF 'signing_mode = single' $SB/out-main/setups/cluster.conf && grep -qxF 'change_delay_seconds = 172800' $SB/out-main/setups/cluster.conf && grep -qxF '[signer solo]' $SB/out-main/setups/cluster.conf"
   check "gateway.yml：mainnet: true、key_release_sha256，没有 allow_chain_build" "grep -qxF '        mainnet: true' $SB/out-main/gateway/gateway.yml && grep -Eq '^        key_release_sha256: .[0-9a-f]{64}.$' $SB/out-main/gateway/gateway.yml && ! grep -q allow_chain_build $SB/out-main/gateway/gateway.yml"
   check "gateway.yml 和 cloud-solo.json 钉的是同一组值" "a=\$(grep setup_sha256 $SB/out-main/gateway/gateway.yml | cut -d'\"' -f2); b=\$(jq -r .attestation.setup_sha256 $SB/out-main/gateway/cloud-solo.json); c=\$(grep key_release_sha256 $SB/out-main/gateway/gateway.yml | cut -d'\"' -f2); d=\$(jq -r .attestation.key_release_sha256 $SB/out-main/gateway/cloud-solo.json); [ \$a = \$b ] && [ \$c = \$d ]"

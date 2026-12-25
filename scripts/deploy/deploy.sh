@@ -16,7 +16,7 @@
 #   check-os              工作机是 Ubuntu 24.04
 #   check-build-env       make、docker.io、docker-buildx（apt），Go 1.26
 #   check-aws-env         aws cli、admin_role_arn、terraform（官方 apt 源）、ssh 密钥
-#   build                 克隆源码，编译 runner、signer-admin、Nitro EIF，记录 PCR0–2
+#   build                 在当前仓库编译 runner、signer-admin、Nitro EIF，记录 PCR0–2
 #   tf-prepare            只读预检；复制 platform-aws/deploy，生成 terraform.tfvars，init + plan
 #   tf-apply              确认后 apply，等实例运行                   [需要 --apply]
 #   gen-certs             根 CA、中间 CA、客户端证书，allowed_client_ca

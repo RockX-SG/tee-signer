@@ -1,0 +1,16 @@
+# scripts/deploy 里 Python 脚本（config.py、render.py、keyrelease.py、selftest.sh）的依赖。
+#
+# 脚本不通过 apt 安装它们，也不会自己安装：缺了会停下并提示。装进一个虚拟环境
+# （Ubuntu 24.04 的系统 Python 不允许直接 pip install）：
+#
+#   python3 -m venv ~/venvs/tee-signer-deploy
+#   ~/venvs/tee-signer-deploy/bin/pip install -r scripts/deploy/requirements.txt
+#
+# 之后先激活再运行：
+#   source ~/venvs/tee-signer-deploy/bin/activate
+#   scripts/deploy/deploy.sh -c /abs/config.yml
+# 或者不激活，用 DEPLOY_PYTHON 指定解释器：
+#   DEPLOY_PYTHON=~/venvs/tee-signer-deploy/bin/python3 scripts/deploy/deploy.sh -c /abs/config.yml
+
+PyYAML>=6.0
+pycryptodome>=3.20

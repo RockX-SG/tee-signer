@@ -3,8 +3,9 @@
 # （pcr3 由 kms-policy.sh 算出）——然后 terraform init 和 plan。plan.md 第 4.4 条。
 # 只做到 plan 为止；apply 在 tf-apply.sh（deploy.sh --apply）。
 #
-# apply 之前先用只读的 AWS 查询挡住几类改不回来的错误：AMI 的架构、机型是否支持 enclave、
-# mark 桶的区域 / Object Lock / lifecycle 规则；plan 里若会改动、重建或删除已有的 KMS 密钥或实例，也停下。
+# apply 之前先用只读的 AWS 查询挡住几类改不回来的错误：AMI 的架构、机型是否支持 enclave、子网；
+# plan 里若会改动、重建或删除已有的 KMS 密钥或实例，也停下。
+# mark 桶本身在 Terraform 之外管理（main.tf 只写桶策略），这里不额外调用 s3api 检查或修改桶配置。
 #
 # 用法: tf-prepare.sh -c CONFIG [--pcrs-file FILE]
 #      --pcrs-file：用指定的 image_pcrs_<arch>_<时间>.txt（默认取 $out_dir 里最新的一份）
@@ -46,58 +47,11 @@ ADMIN_ROLE_ARN="$(aws_admin_role_arn)"
 ACCT_PREFIX="${ADMIN_ROLE_ARN%%:role/*}"
 log_info "PCR 记录: $PCRS（PCR0 $(read_pcr "$PCRS" PCR0 | cut -c1-16)…）"
 
-# check_bucket 节点名 桶 区域 最短保留天数：apply 会把整份桶策略写进去，之后有些事就改不回来了，所以先看清楚。
-check_bucket() {
-  local nk=$1 b=$2 region=$3 min_lock=$4 loc ol mode days enabled err lock_hint
-  lock_hint='{"ObjectLockEnabled":"Enabled","Rule":{"DefaultRetention":{"Mode":"COMPLIANCE","Days":'$min_lock'}}}'
-  if ! loc="$(aws s3api get-bucket-location --region "$region" --bucket "$b" --output json 2>&1)"; then
-    log_err "$loc"
-    die "节点 $nk：取不到桶 $b 的位置（它不存在，或当前凭证没有权限）"$'\n'"  → 先创建这个桶并开启 Object Lock（COMPLIANCE 默认保留期，天数不少于 mark_min_lock_days = $min_lock）。做法见 docs/deploy-walkthrough.md 的 5.2 节，命令是:"$'\n'"      aws s3api create-bucket --bucket $b --region $region --create-bucket-configuration LocationConstraint=$region"$'\n'"      aws s3api put-object-lock-configuration --region $region --bucket $b --object-lock-configuration '$lock_hint'"
-  fi
-  loc="$(jq -r '.LocationConstraint | if . == null or . == "" then "us-east-1" else . end' <<<"$loc")"
-  [ "$loc" = "$region" ] ||
-    die "节点 $nk：桶 $b 在区域 $loc，实例在 $region"$'\n'"  → 换一个在 $region 的桶（enclave 只经 vsock-proxy 访问本区域的 S3）"
-  ol="$(aws s3api get-object-lock-configuration --region "$region" --bucket "$b" --output json)" ||
-    die "节点 $nk：桶 $b 没有开启 Object Lock（见上面的 aws 报错）"$'\n'"  → runner 的 slashing 日志要求桶有 Object Lock；新建桶时就要开启，已经存在的桶补不了"
-  enabled="$(jq -r '.ObjectLockConfiguration.ObjectLockEnabled // ""' <<<"$ol")"
-  mode="$(jq -r '.ObjectLockConfiguration.Rule.DefaultRetention.Mode // ""' <<<"$ol")"
-  days="$(jq -r '(.ObjectLockConfiguration.Rule.DefaultRetention // {}) | (.Days // 0) + (.Years // 0) * 365' <<<"$ol")"
-  if [ "$enabled" = Enabled ] && [ -z "$mode" ]; then
-    log_warn "节点 $nk：桶 $b 已开启 Object Lock，但尚未设置默认保留期（需要 COMPLIANCE，至少 $min_lock 天）"
-    log_note "将执行: aws s3api put-object-lock-configuration --region $region --bucket $b --object-lock-configuration '$lock_hint'"
-    if confirm "现在为桶 $b 设置默认保留期（COMPLIANCE，$min_lock 天）？"; then
-      aws s3api put-object-lock-configuration --region "$region" --bucket "$b" \
-        --object-lock-configuration "$lock_hint" ||
-        die "节点 $nk：为桶 $b 设置默认保留期失败（见上面的 aws 报错）"$'\n'"  → 当前凭证需要 s3:PutBucketObjectLockConfiguration 权限，或手动执行:"$'\n'"      aws s3api put-object-lock-configuration --region $region --bucket $b --object-lock-configuration '$lock_hint'"
-      ol="$(aws s3api get-object-lock-configuration --region "$region" --bucket "$b" --output json)" ||
-        die "节点 $nk：设置后重新读取桶 $b 的 Object Lock 配置失败"
-      enabled="$(jq -r '.ObjectLockConfiguration.ObjectLockEnabled // ""' <<<"$ol")"
-      mode="$(jq -r '.ObjectLockConfiguration.Rule.DefaultRetention.Mode // ""' <<<"$ol")"
-      days="$(jq -r '(.ObjectLockConfiguration.Rule.DefaultRetention // {}) | (.Days // 0) + (.Years // 0) * 365' <<<"$ol")"
-      log_ok "节点 $nk：已为桶 $b 设置默认保留期（$mode $days 天）"
-    else
-      die "节点 $nk：桶 $b 尚未设置默认保留期，未做改动。手动设置命令:"$'\n'"      aws s3api put-object-lock-configuration --region $region --bucket $b --object-lock-configuration '$lock_hint'"
-    fi
-  fi
-  if [ "$enabled" != Enabled ] || [ "$mode" != COMPLIANCE ]; then
-    die "节点 $nk：桶 $b 的 Object Lock 是 ${enabled:-未开启}、默认保留模式 ${mode:-（没有默认保留期）}（需要 Enabled + COMPLIANCE）"
-  fi
-  [ "$days" -ge "$min_lock" ] ||
-    die "节点 $nk：桶 $b 的默认保留期是 $days 天，小于 mark_min_lock_days（$min_lock）"$'\n'"  → 把 config.yml 中节点 $nk 的 mark_min_lock_days 调到不大于这个天数"
-  if err="$(aws s3api get-bucket-lifecycle-configuration --region "$region" --bucket "$b" --output json 2>&1)"; then
-    die "节点 $nk：桶 $b 已经有 lifecycle 规则，apply 之后桶策略会禁止再修改它们，而 expiration 规则会破坏 mark 日志: $err"$'\n'"  → 先删除这些规则（aws s3api delete-bucket-lifecycle --region $region --bucket $b），再重跑"
-  fi
-  case "$err" in
-    *NoSuchLifecycleConfiguration*) log_info "节点 $nk 桶 $b：区域 $region，COMPLIANCE $days 天，没有 lifecycle 规则" ;;
-    *) log_err "$err"; die "节点 $nk：查不了桶 $b 的 lifecycle 配置（见上面的 aws 报错）" ;;
-  esac
-}
-
 # tf_pcrs tfvars文件：里面 pcr0、pcr1、pcr2 的值，用来比较新旧 tfvars 是不是同一个镜像。
 tf_pcrs() { sed -n -E 's/^pcr[0-2] = "([0-9a-f]{96})".*/\1/p' "$1" | tr '\n' ' '; }
 
 # ---- 只读预检 ----
-log_info "预检 1/5：本机地址与安全组网段"
+log_info "预检 1/4：本机地址与安全组网段"
 IPS="$(hostname -I 2>/dev/null || true)"
 [ -n "$IPS" ] || die "取不到本机的 IP（hostname -I），无法核对本机是否在 ssh_cidr 里"
 for ((i = 0; i < N; i++)); do
@@ -132,7 +86,7 @@ PY
   fi
 done
 
-log_info "预检 2/5：AMI 与机型"
+log_info "预检 2/4：AMI 与机型"
 declare -A SEEN_AMI=() SEEN_ITYPE=()
 for ((i = 0; i < N; i++)); do
   nk="$(cfg_at node_keys "$i")"
@@ -173,7 +127,7 @@ for ((i = 0; i < N; i++)); do
   fi
 done
 
-log_info "预检 3/5：子网"
+log_info "预检 3/4：子网"
 declare -A SEEN_SUBNET=()
 for ((i = 0; i < N; i++)); do
   nk="$(cfg_at node_keys "$i")"
@@ -187,12 +141,7 @@ for ((i = 0; i < N; i++)); do
   fi
 done
 
-log_info "预检 4/5：mark 桶（每个节点自己的桶）"
-for ((i = 0; i < N; i++)); do
-  check_bucket "$(cfg_at node_keys "$i")" "$(cfg_at mark_bucket "$i")" "$(cfg_at node_region "$i")" "$(cfg_at node_mark_min_lock_days "$i")"
-done
-
-log_info "预检 5/5：Terraform 目录、terraform.tfvars、init、plan"
+log_info "预检 4/4：Terraform 目录、terraform.tfvars、init、plan"
 declare -a HAD_STATE=()
 LOCK_SRC=""
 SUMMARY=""

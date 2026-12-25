@@ -40,13 +40,13 @@ for ((i = 0; i < N; i++)); do
   actions="$(terraform -chdir="$dir" show -json "$plan")" || die "terraform show -json 失败: $plan"
   PLANS+=("$plan")
   CHANGED+=(no)
-  if jq -e '[.resource_changes[] | .change.actions[]] | any(. != "no-op")' <<<"$actions" >/dev/null; then
+  if jq -e '[(.resource_changes // [])[] | .change.actions[]] | any(. != "no-op")' <<<"$actions" >/dev/null; then
     CHANGED[$i]=yes
   fi
-  if jq -e '[.resource_changes[] | .change.actions[]] | any(. != "no-op" and . != "create")' <<<"$actions" >/dev/null; then
+  if jq -e '[(.resource_changes // [])[] | .change.actions[]] | any(. != "no-op" and . != "create")' <<<"$actions" >/dev/null; then
     DESTROYED_NODES+=("$nk")
   fi
-  log_info "节点 $nk（$dir）: $(jq -r '.resource_changes[] | .change.actions | join("+")' <<<"$actions" | sort | uniq -c | sed -E 's/^ +//' | tr '\n' ';' | sed 's/;$//; s/^$/没有变更/')"
+  log_info "节点 $nk（$dir）: $(jq -r '(.resource_changes // [])[] | .change.actions | join("+")' <<<"$actions" | sort | uniq -c | sed -E 's/^ +//' | tr '\n' ';' | sed 's/;$//; s/^$/没有变更/')"
 done
 
 NEED_APPLY=0

@@ -54,7 +54,7 @@ check_bucket() {
     lock_hint='{"ObjectLockEnabled":"Enabled","Rule":{"DefaultRetention":{"Mode":"COMPLIANCE","Days":'$min_lock'}}}'
     die "节点 $nk：取不到桶 $b 的位置（它不存在，或当前凭证没有权限）"$'\n'"  → 先创建这个桶并开启 Object Lock（COMPLIANCE 默认保留期，天数不少于 mark_min_lock_days = $min_lock）。做法见 docs/deploy-walkthrough.md 的 5.2 节，命令是:"$'\n'"      aws s3api create-bucket --bucket $b --region $region --create-bucket-configuration LocationConstraint=$region"$'\n'"      aws s3api put-object-lock-configuration --bucket $b --object-lock-configuration '$lock_hint'"
   fi
-  loc="$(jq -r '.LocationConstraint // "us-east-1"' <<<"$loc")"
+  loc="$(jq -r '.LocationConstraint | if . == null or . == "" then "us-east-1" else . end' <<<"$loc")"
   [ "$loc" = "$region" ] ||
     die "节点 $nk：桶 $b 在区域 $loc，实例在 $region"$'\n'"  → 换一个在 $region 的桶（enclave 只经 vsock-proxy 访问本区域的 S3）"
   ol="$(aws s3api get-object-lock-configuration --region "$region" --bucket "$b" --output json)" ||
@@ -140,7 +140,8 @@ for ((i = 0; i < N; i++)); do
   if [ -z "${SEEN_ITYPE[$n_region|$n_itype]:-}" ]; then
     ITYPE_JSON="$(aws ec2 describe-instance-types --region "$n_region" --instance-types "$n_itype" --output json)" ||
       die "节点 $nk：查不到机型 $n_itype（见上面的 aws 报错）"$'\n'"  → 检查 config.yml 中节点 $nk 的 instance_type"
-    ITYPE_ARCHES="$(jq -r '.InstanceTypes[0].SupportedArchitectures | join(",")' <<<"$ITYPE_JSON")"
+    [ "$(jq -r '.InstanceTypes | length' <<<"$ITYPE_JSON")" -ge 1 ] || die "节点 $nk：区域 $n_region 里没有机型 $n_itype"
+    ITYPE_ARCHES="$(jq -r '(.InstanceTypes[0].ProcessorInfo.SupportedArchitectures // []) | join(",")' <<<"$ITYPE_JSON")"
     case ",$ITYPE_ARCHES," in
       *",$ARCH_WANT,"*) ;;
       *) die "节点 $nk：机型 $n_itype 支持 $ITYPE_ARCHES，不支持 $ARCH_WANT（配置的 arch 是 $ARCH）" ;;
@@ -240,11 +241,11 @@ for ((i = 0; i < N; i++)); do
   printf '%s\n' "$out"
 
   actions="$(terraform -chdir="$dir" show -json "$plan")" || die "terraform show -json $plan 失败"
-  counts="$(jq -r '.resource_changes[] | .change.actions | join("+")' <<<"$actions" | sort | uniq -c | sed -E 's/^ +//' | tr '\n' ';' | sed 's/;$//')"
+  counts="$(jq -r '(.resource_changes // [])[] | .change.actions | join("+")' <<<"$actions" | sort | uniq -c | sed -E 's/^ +//' | tr '\n' ';' | sed 's/;$//')"
   log_info "节点 $nk 的 plan 概要: ${counts:-没有资源变更}"
   if [ "${HAD_STATE[$i]}" = yes ]; then
     danger="$(jq -r '
-      .resource_changes[]
+      (.resource_changes // [])[]
       | select(.address | test("^(aws_kms_key|aws_instance)\\."))
       | select((.change.actions | all(. == "create" or . == "no-op")) | not)
       | "  \(.address): \(.change.actions | join("+"))"' <<<"$actions")"

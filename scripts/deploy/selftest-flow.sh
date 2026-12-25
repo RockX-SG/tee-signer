@@ -133,7 +133,7 @@ case "${args[0]:-} ${args[1]:-}" in
     printf '{"Images":[{"ImageId":"%s","Architecture":"%s","State":"available","Name":"al2023-ami-2023.6.20250107.0-kernel-6.1"}]}\n' \
       "$(val --image-ids)" "$aws_arch" ;;
   "ec2 describe-instance-types")
-    printf '{"InstanceTypes":[{"InstanceType":"%s","SupportedArchitectures":["%s"],"NitroEnclavesSupport":"supported","VCpuInfo":{"DefaultVCpus":4}}]}\n' \
+    printf '{"InstanceTypes":[{"InstanceType":"%s","ProcessorInfo":{"SupportedArchitectures":["%s"]},"NitroEnclavesSupport":"supported","VCpuInfo":{"DefaultVCpus":4}}]}\n' \
       "$(val --instance-types)" "$aws_arch" ;;
   "ec2 describe-subnets") printf '{"Subnets":[{"SubnetId":"%s","VpcId":"vpc-0123456789abcdef0"}]}\n' "$(val --subnet-ids)" ;;
   "ec2 describe-instances")

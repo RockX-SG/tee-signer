@@ -51,10 +51,11 @@ printf '[' >"$nodes_json"
 for ((i = 0; i < N; i++)); do
   nk="$(cfg_at node_keys "$i")"
   dir="$(cfg_at tf_dir "$i")"
+  n_region="$(cfg_at node_region "$i")"
   outputs="$(tf_outputs "$dir")"
   instance_id="$(tf_req "$outputs" instance_id)"
   kms_arn="$(tf_req "$outputs" kms_key_arn)"
-  inst="$(aws ec2 describe-instances --instance-ids "$instance_id" --output json | jq -c '.Reservations[0].Instances[0] // empty')"
+  inst="$(aws ec2 describe-instances --region "$n_region" --instance-ids "$instance_id" --output json | jq -c '.Reservations[0].Instances[0] // empty')"
   [ -n "$inst" ] || die "节点 $nk：找不到实例 $instance_id（可能已被终止）"
   [ "$(jq -r '.State.Name' <<<"$inst")" = running ] ||
     die "节点 $nk：实例 $instance_id 的状态是 $(jq -r '.State.Name' <<<"$inst")，不是 running（gateway 连不上一个没在运行的 signer）"$'\n'"  → 先运行 install-runner 步骤"

@@ -63,7 +63,8 @@ def parse_config(text, path):
     if not isinstance(data, dict):
         raise ConfigError("%s: 最外层需要是 key: value 的映射" % path)
     lines, seen = {}, set()
-    for key_node, _ in root.value:
+    nodes_node = None
+    for key_node, val_node in root.value:
         if not (isinstance(key_node, yaml.ScalarNode) and key_node.tag == "tag:yaml.org,2002:str"):
             raise ConfigError("%s:%d: key 必须是字符串: %s" % (path, key_node.start_mark.line + 1, key_node.value))
         key, line = key_node.value, key_node.start_mark.line + 1
@@ -71,6 +72,26 @@ def parse_config(text, path):
             raise ConfigError("%s:%d: %s 重复出现（第一次在第 %d 行）" % (path, line, key, lines[key]))
         seen.add(key)
         lines[key] = line
+        if key == "nodes":
+            nodes_node = val_node
+    node_lines = []
+    if isinstance(nodes_node, yaml.SequenceNode):
+        for idx, item_node in enumerate(nodes_node.value):
+            nl = {None: item_node.start_mark.line + 1}
+            if isinstance(item_node, yaml.MappingNode):
+                nseen = set()
+                for k_node, _ in item_node.value:
+                    if not (isinstance(k_node, yaml.ScalarNode) and k_node.tag == "tag:yaml.org,2002:str"):
+                        raise ConfigError("%s:%d: nodes[%d] 的 key 必须是字符串: %s"
+                                          % (path, k_node.start_mark.line + 1, idx, k_node.value))
+                    k, kline = k_node.value, k_node.start_mark.line + 1
+                    if k in nseen:
+                        raise ConfigError("%s:%d: nodes[%d].%s 重复出现（第一次在第 %d 行）"
+                                          % (path, kline, idx, k, nl[k]))
+                    nseen.add(k)
+                    nl[k] = kline
+            node_lines.append(nl)
+    lines[None] = node_lines
     return data, lines
 
 
@@ -78,12 +99,17 @@ def parse_config(text, path):
 
 REQUIRED = [
     "arch", "network", "mode", "threshold_n", "threshold_m", "approvers", "approvals_needed",
-    "slashing_log_min_lock_days", "fee_recipients", "withdrawal_credentials", "out_dir", "region",
-    "instance_type", "ami_id", "subnet_id", "mark_bucket", "mark_min_lock_days", "node_keys",
-    "git_url", "git_branch", "entry_cidrs", "ssh_cidrs",
+    "slashing_log_min_lock_days", "fee_recipients", "withdrawal_credentials", "out_dir",
+    "git_url", "git_branch", "nodes",
 ]
 OPTIONAL = ["max_keys", "gateway_listen", "enclave_cpu_count", "enclave_memory_mib"]
 KNOWN = set(REQUIRED) | set(OPTIONAL)
+
+NODE_REQUIRED = [
+    "node_key", "region", "instance_type", "ami_id", "subnet_id",
+    "entry_cidr", "ssh_cidr", "mark_bucket", "mark_min_lock_days",
+]
+NODE_KNOWN = set(NODE_REQUIRED)
 
 DEFAULTS = {"max_keys": 8192, "gateway_listen": "127.0.0.1:19000"}
 
@@ -91,11 +117,15 @@ CHANGE_DELAY = {"mainnet": 172800, "hoodi": 120}
 MIN_LOCK_DAYS_PROD = 7
 BURN_ADDRESS = "0x000000000000000000000000000000000000dead"
 
-STR_KEYS = ["arch", "network", "mode", "withdrawal_credentials", "out_dir", "region", "instance_type",
-            "ami_id", "subnet_id", "git_url", "git_branch", "gateway_listen"]
+STR_KEYS = ["arch", "network", "mode", "withdrawal_credentials", "out_dir",
+            "git_url", "git_branch", "gateway_listen"]
 INT_KEYS = ["threshold_n", "threshold_m", "approvals_needed", "slashing_log_min_lock_days",
-            "mark_min_lock_days", "max_keys", "enclave_cpu_count", "enclave_memory_mib"]
-LIST_KEYS = ["approvers", "mark_bucket", "node_keys", "entry_cidrs", "ssh_cidrs"]
+            "max_keys", "enclave_cpu_count", "enclave_memory_mib"]
+LIST_KEYS = ["approvers"]
+
+NODE_STR_KEYS = ["node_key", "region", "instance_type", "ami_id", "subnet_id", "mark_bucket"]
+NODE_INT_KEYS = ["mark_min_lock_days"]
+NODE_LIST_KEYS = ["entry_cidr", "ssh_cidr"]
 
 
 def _kind(value):
@@ -163,6 +193,8 @@ def validate(data, lines):
 
     # placeholders first: an untouched example should say so, once per key
     for key, value in list(cfg.items()):
+        if key == "nodes":
+            continue
         vals = value if isinstance(value, list) else [value]
         left = [v for v in vals if isinstance(v, str) and ("<" in v or ">" in v)]
         if left:
@@ -217,14 +249,6 @@ def validate(data, lines):
             errs.append("%s: 必须是绝对路径（以 / 开头）" % where("out_dir"))
         else:
             cfg["out_dir"] = os.path.normpath(cfg["out_dir"])
-    if "region" in cfg and not re.fullmatch(r"[a-z]{2}(-gov)?-[a-z0-9]+-[0-9]+", cfg["region"]):
-        errs.append("%s: 区域名不对，形如 eu-west-3、us-east-1、us-gov-west-1" % where("region"))
-    if "instance_type" in cfg and not re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.[a-z0-9][a-z0-9.-]*", cfg["instance_type"]):
-        errs.append("%s: 机型名不对，形如 c6g.large、c5a.xlarge" % where("instance_type"))
-    if "ami_id" in cfg and not re.fullmatch(r"ami-[0-9a-f]{8,17}", cfg["ami_id"]):
-        errs.append("%s: 形如 ami-0123456789abcdef0" % where("ami_id"))
-    if "subnet_id" in cfg and not re.fullmatch(r"subnet-[0-9a-f]{8,17}", cfg["subnet_id"]):
-        errs.append("%s: 形如 subnet-0123456789abcdef0" % where("subnet_id"))
     if "git_url" in cfg:
         u = cfg["git_url"]
         if not re.match(r"^(https://|ssh://|git@|[-A-Za-z0-9_.]+@|file://|/)", u):
@@ -255,12 +279,6 @@ def validate(data, lines):
             errs.append("%s: 不能超过审批人数 %d" % (where("approvals_needed"), n))
         if 2 * t <= n:
             errs.append("%s: 必须超过半数（%d 个审批人至少需要 %d 票）" % (where("approvals_needed"), n, n // 2 + 1))
-    if "node_keys" in cfg:
-        for v in cfg["node_keys"]:
-            if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,47}", v):
-                errs.append("%s: %s 不能做节点名（只允许小写字母、数字和 . _ -，最长 48 个字符；它同时是 signer 名）" % (where("node_keys"), v))
-        if len(set(cfg["node_keys"])) != len(cfg["node_keys"]):
-            errs.append("%s: 有重复的节点名" % where("node_keys"))
     if "fee_recipients" in cfg:
         lows = []
         for v in cfg["fee_recipients"]:
@@ -272,17 +290,6 @@ def validate(data, lines):
         cfg["fee_recipients"] = sorted(set(lows))
     if "withdrawal_credentials" in cfg:
         cfg["withdrawal_credentials"] = _check_address(cfg["withdrawal_credentials"], where("withdrawal_credentials"), errs) or ""
-    if "mark_bucket" in cfg:
-        for v in cfg["mark_bucket"]:
-            ok = re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,61}[a-z0-9])?", v) and 3 <= len(v) <= 63
-            if not ok or ".." in v or re.fullmatch(r"\d+\.\d+\.\d+\.\d+", v) or v.startswith(("xn--", "sthree-")):
-                errs.append("%s: %s 不是合法的 S3 桶名（3 到 63 个小写字母、数字、. -）" % (where("mark_bucket"), v))
-        if len(set(cfg["mark_bucket"])) != len(cfg["mark_bucket"]):
-            errs.append("%s: 有重复的桶名（每个节点必须用自己的桶，否则各节点的桶策略会互相覆盖）" % where("mark_bucket"))
-    for key in ("entry_cidrs", "ssh_cidrs"):
-        if key in cfg:
-            for v in cfg[key]:
-                _check_cidr(v, "%s 的 %s" % (where(key), v), errs)
 
     # ---- ranges ----
     prod = cfg.get("network") == "mainnet"
@@ -292,12 +299,6 @@ def validate(data, lines):
             errs.append("%s: 范围是 1 到 36500" % where("slashing_log_min_lock_days"))
         if prod and d < MIN_LOCK_DAYS_PROD:
             errs.append("%s: mainnet 至少是 %d 天" % (where("slashing_log_min_lock_days"), MIN_LOCK_DAYS_PROD))
-    if "mark_min_lock_days" in cfg:
-        d = cfg["mark_min_lock_days"]
-        if d < 1:
-            errs.append("%s: 至少是 1" % where("mark_min_lock_days"))
-        if "slashing_log_min_lock_days" in cfg and d > cfg["slashing_log_min_lock_days"]:
-            errs.append("%s: 不能大于 slashing_log_min_lock_days（runner 写入 mark 日志时要求的保留期更短，S3 会拒绝它）" % where("mark_min_lock_days"))
     if "max_keys" in cfg and not 1 <= cfg["max_keys"] <= 8192:
         errs.append("%s: 范围是 1 到 8192" % where("max_keys"))
     if "enclave_cpu_count" in cfg:
@@ -322,10 +323,112 @@ def validate(data, lines):
                 errs.append("%s: threshold_m（节点数）不能小于 threshold_n" % where("threshold_m"))
             if 2 * n - m < 2:
                 errs.append("thresh_hold 模式需要 2n - m >= 2（任意两个签名集合至少重叠 2 个节点，如 3 of 4、3 of 5、4 of 5、2 of 3）；现在是 n=%d, m=%d" % (n, m))
-    if "node_keys" in cfg and "threshold_m" in cfg and len(cfg["node_keys"]) != cfg["threshold_m"]:
-        errs.append("%s: 节点数 %d 必须等于 threshold_m（%d）" % (where("node_keys"), len(cfg["node_keys"]), cfg["threshold_m"]))
-    if "mark_bucket" in cfg and "node_keys" in cfg and len(cfg["mark_bucket"]) != len(cfg["node_keys"]):
-        errs.append("%s: 桶的个数 %d 必须等于 node_keys 的个数 %d（每个节点一个，按顺序对应）" % (where("mark_bucket"), len(cfg["mark_bucket"]), len(cfg["node_keys"])))
+
+    # ---- nodes ----
+    node_lines = lines.get(None, [])
+    if "nodes" in cfg:
+        raw_nodes = cfg["nodes"]
+        if not isinstance(raw_nodes, list):
+            errs.append("%s: 需要是节点列表（每项以「- node_key: ...」开头），现在是%s" % (where("nodes"), _kind(raw_nodes)))
+            del cfg["nodes"]
+        elif not raw_nodes:
+            errs.append("%s: 不能是空列表" % where("nodes"))
+            del cfg["nodes"]
+        else:
+            validated_nodes = []
+            seen_keys = {}
+            seen_buckets = {}
+            for idx, raw in enumerate(raw_nodes):
+                nlines = node_lines[idx] if idx < len(node_lines) else {}
+                nline = nlines.get(None, lines.get("nodes", 0))
+
+                def nwhere(k, _idx=idx, _nlines=nlines, _nline=nline):
+                    return "第 %d 行 nodes[%d].%s" % (_nlines.get(k, _nline), _idx, k)
+
+                if not isinstance(raw, dict):
+                    errs.append("第 %d 行 nodes[%d]: 每个节点需要是 key: value 的映射，现在是%s" % (nline, idx, _kind(raw)))
+                    continue
+                ncfg = {}
+                for k, v in raw.items():
+                    if k not in NODE_KNOWN:
+                        errs.append("%s: 未知的节点配置项（可选项见示例配置）" % nwhere(k))
+                        continue
+                    ncfg[k] = v
+                for k in NODE_REQUIRED:
+                    if k not in ncfg:
+                        errs.append("第 %d 行 nodes[%d]: 缺少必填项 %s" % (nline, idx, k))
+
+                for k, v in list(ncfg.items()):
+                    vals = v if isinstance(v, list) else [v]
+                    left = [x for x in vals if isinstance(x, str) and ("<" in x or ">" in x)]
+                    if left:
+                        errs.append("%s: 占位符还没有换成真实值: %s" % (nwhere(k), ", ".join(left)))
+                        del ncfg[k]
+
+                for k in NODE_STR_KEYS:
+                    if k in ncfg and not isinstance(ncfg[k], str):
+                        errs.append("%s: 需要是字符串，现在被 YAML 读成了%s（以数字或 0x 开头的值要加引号）" % (nwhere(k), _kind(ncfg[k])))
+                        del ncfg[k]
+                    elif k in ncfg and any(ch.isspace() for ch in ncfg[k]):
+                        errs.append("%s: 不能含空白字符" % nwhere(k))
+                        del ncfg[k]
+                for k in NODE_INT_KEYS:
+                    if k in ncfg and (not isinstance(ncfg[k], int) or isinstance(ncfg[k], bool)):
+                        errs.append("%s: 需要是十进制整数，现在是%s" % (nwhere(k), _kind(ncfg[k])))
+                        del ncfg[k]
+                for k in NODE_LIST_KEYS:
+                    if k not in ncfg:
+                        continue
+                    v = ncfg[k]
+                    if not isinstance(v, list):
+                        errs.append("%s: 需要是字符串数组，写成 [a, b] 或每行一个「- 值」" % nwhere(k))
+                        del ncfg[k]
+                    elif not v:
+                        errs.append("%s: 不能是空数组" % nwhere(k))
+                        del ncfg[k]
+                    elif not all(isinstance(x, str) for x in v):
+                        errs.append("%s: 每一项都要是字符串" % nwhere(k))
+                        del ncfg[k]
+
+                if "node_key" in ncfg:
+                    nk = ncfg["node_key"]
+                    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,47}", nk):
+                        errs.append("%s: %s 不能做节点名（只允许小写字母、数字和 . _ -，最长 48 个字符；它同时是 signer 名）" % (nwhere("node_key"), nk))
+                    elif nk in seen_keys:
+                        errs.append("%s: 有重复的节点名 %s（第一次在 nodes[%d]）" % (nwhere("node_key"), nk, seen_keys[nk]))
+                    else:
+                        seen_keys[nk] = idx
+                if "region" in ncfg and not re.fullmatch(r"[a-z]{2}(-gov)?-[a-z0-9]+-[0-9]+", ncfg["region"]):
+                    errs.append("%s: 区域名不对，形如 eu-west-3、us-east-1、us-gov-west-1" % nwhere("region"))
+                if "instance_type" in ncfg and not re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.[a-z0-9][a-z0-9.-]*", ncfg["instance_type"]):
+                    errs.append("%s: 机型名不对，形如 c6g.large、c5a.xlarge" % nwhere("instance_type"))
+                if "ami_id" in ncfg and not re.fullmatch(r"ami-[0-9a-f]{8,17}", ncfg["ami_id"]):
+                    errs.append("%s: 形如 ami-0123456789abcdef0" % nwhere("ami_id"))
+                if "subnet_id" in ncfg and not re.fullmatch(r"subnet-[0-9a-f]{8,17}", ncfg["subnet_id"]):
+                    errs.append("%s: 形如 subnet-0123456789abcdef0" % nwhere("subnet_id"))
+                if "mark_bucket" in ncfg:
+                    b = ncfg["mark_bucket"]
+                    ok = re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,61}[a-z0-9])?", b) and 3 <= len(b) <= 63
+                    if not ok or ".." in b or re.fullmatch(r"\d+\.\d+\.\d+\.\d+", b) or b.startswith(("xn--", "sthree-")):
+                        errs.append("%s: %s 不是合法的 S3 桶名（3 到 63 个小写字母、数字、. -）" % (nwhere("mark_bucket"), b))
+                    elif b in seen_buckets:
+                        errs.append("%s: 有重复的桶名 %s（每个节点必须用自己的桶，否则各节点的桶策略会互相覆盖）" % (nwhere("mark_bucket"), b))
+                    else:
+                        seen_buckets[b] = idx
+                for k in ("entry_cidr", "ssh_cidr"):
+                    if k in ncfg:
+                        for c in ncfg[k]:
+                            _check_cidr(c, "%s 的 %s" % (nwhere(k), c), errs)
+                if "mark_min_lock_days" in ncfg:
+                    d = ncfg["mark_min_lock_days"]
+                    if d < 1:
+                        errs.append("%s: 至少是 1" % nwhere("mark_min_lock_days"))
+                    if "slashing_log_min_lock_days" in cfg and d > cfg["slashing_log_min_lock_days"]:
+                        errs.append("%s: 不能大于 slashing_log_min_lock_days（runner 写入 mark 日志时要求的保留期更短，S3 会拒绝它）" % nwhere("mark_min_lock_days"))
+                validated_nodes.append(ncfg)
+            if "threshold_m" in cfg and len(raw_nodes) != cfg["threshold_m"]:
+                errs.append("%s: 节点数 %d 必须等于 threshold_m（%d）" % (where("nodes"), len(raw_nodes), cfg["threshold_m"]))
+            cfg["nodes"] = validated_nodes
     return cfg, errs
 
 
@@ -354,8 +457,23 @@ def derive(cfg):
     cfg["gateway_dir"] = out_dir + "/gateway"
     gateway = out_dir + "/gateway"
     cfg["gateway_config"] = gateway + "/gateway.yml"
-    cfg["tf_dir"] = [out_dir + "/deploy-" + k for k in cfg["node_keys"]]
-    cfg["parent_role_name"] = ["signer-parent-" + k for k in cfg["node_keys"]]
+    nodes = []
+    for n in cfg["nodes"]:
+        nn = dict(n)
+        nn["tf_dir"] = out_dir + "/deploy-" + nn["node_key"]
+        nn["parent_role_name"] = "signer-parent-" + nn["node_key"]
+        nodes.append(nn)
+    cfg["nodes"] = nodes
+    cfg["node_keys"] = [n["node_key"] for n in nodes]
+    cfg["tf_dir"] = [n["tf_dir"] for n in nodes]
+    cfg["parent_role_name"] = [n["parent_role_name"] for n in nodes]
+    cfg["mark_bucket"] = [n["mark_bucket"] for n in nodes]
+    cfg["node_region"] = [n["region"] for n in nodes]
+    cfg["node_instance_type"] = [n["instance_type"] for n in nodes]
+    cfg["node_ami_id"] = [n["ami_id"] for n in nodes]
+    cfg["node_subnet_id"] = [n["subnet_id"] for n in nodes]
+    cfg["node_mark_min_lock_days"] = [n["mark_min_lock_days"] for n in nodes]
+    cfg["default_region"] = nodes[0]["region"]
     cfg["withdrawal_cred"] = "0x01" + "00" * 11 + cfg["withdrawal_credentials"][2:]
     return cfg
 
@@ -374,24 +492,32 @@ def load(path):
     return derive(cfg)
 
 
-PER_NODE = ["node_keys", "tf_dir", "parent_role_name", "mark_bucket", "fee_recipients"]
+PER_NODE = [
+    "node_keys", "tf_dir", "parent_role_name", "mark_bucket",
+    "node_region", "node_instance_type", "node_ami_id", "node_subnet_id",
+    "node_mark_min_lock_days",
+]
 
 
 def _records(cfg):
-    """KEY, VALUE pairs for lib.sh: scalars, then the per-node lists in node order."""
+    """KEY, VALUE pairs for lib.sh: scalars, lists, then the per-node lists in node order."""
     out = []
     for key in sorted(cfg):
         value = cfg[key]
-        if key in PER_NODE:
+        if key in PER_NODE or key in ("nodes", "fee_recipients"):
             continue
         if isinstance(value, bool):
             out.append((key, "true" if value else "false"))
-        elif isinstance(value, list):  # entry_cidrs, ssh_cidrs: one record per item
+        elif isinstance(value, list):  # approvers: one record per item
             out.extend((key, v) for v in value)
         elif isinstance(value, (int, str)):
             out.append((key, str(value)))
+    out.extend(("fee_recipients", v) for v in cfg["fee_recipients"])
     for key in PER_NODE:
-        out.extend((key, v) for v in cfg[key])
+        out.extend((key, str(v)) for v in cfg[key])
+    for i, n in enumerate(cfg["nodes"]):
+        out.extend(("node_%d_entry_cidr" % i, c) for c in n["entry_cidr"])
+        out.extend(("node_%d_ssh_cidr" % i, c) for c in n["ssh_cidr"])
     return out
 
 
@@ -419,16 +545,13 @@ mode: single
 
 # threshold_n：份额门限 t。single 时必须是 1；thresh_hold 时 m >= n 且 2n - m >= 2（如 3 of 4）。
 threshold_n: 1
-# threshold_m：节点数，等于下面 node_keys 的项数。single 时必须是 1。
+# threshold_m：节点数，等于下面 nodes 列表的项数。single 时必须是 1。
 threshold_m: 1
 
 # 审批人公钥（Ed25519），每项 0x 加 64 位小写十六进制；2 到 8 个，顺序即签名时的位置。
 approvers: ["0x<审批人1的公钥>", "0x<审批人2的公钥>"]
 # 批准配置更新和密钥导入所需的票数：至少 2、不超过审批人数、并且超过半数。
 approvals_needed: 2
-
-# slashing 日志的最短锁定天数（写进 setup 的 slashing_log_min_lock_days）。mainnet 至少 7。
-slashing_log_min_lock_days: 30
 
 # 手续费地址：20 字节的执行层地址，支持 EIP-55 的大小写混合。只写一个时也可以直接写字符串。
 fee_recipients: ["0x<40位十六进制地址>"]
@@ -440,30 +563,12 @@ withdrawal_credentials: "0x<40位十六进制地址>"
 # 输出目录（绝对路径）。源码、PCR 记录、各节点的 terraform 目录、证书、凭据、setup、gateway 配置都在这里。
 out_dir: "/secure/tee-signer-deploy"
 
-# AWS 区域、机型、AMI、子网。AMI 必须是同一区域的 Amazon Linux 2023，架构与上面的 arch 一致。
-region: "<区域，例如 eu-west-3>"
-instance_type: "<机型，例如 c6g.large>"
-ami_id: "<ami-xxxxxxxxxxxxxxxxx>"
-subnet_id: "<subnet-xxxxxxxxxxxxxxxxx>"
-
-# 每个节点自己的 mark bucket（S3 桶，事先开好 Object Lock 的 COMPLIANCE 默认保留期）。
-# 与 node_keys 等长、按顺序一一对应；两个节点不能共用一个桶。
-mark_bucket: ["<节点的桶名>"]
-# 桶策略要求的最短保留天数：至少 1，并且不能大于 slashing_log_min_lock_days。
-mark_min_lock_days: 30
-
-# 节点名：同时是 signer 名、IAM 角色名后缀、terraform 目录名后缀（deploy-<node_key>）。
-# 只能用小写字母、数字和 . _ -，最长 48 个字符；顺序就是 signer / 份额的顺序。single 模式只有一项。
-node_keys: ["<节点名>"]
-
 # 从哪里克隆源码，切换到哪个分支。构建产物、链文件、signer-admin 都取自这份源码。
 git_url: "https://github.com/<组织>/tee-signer.git"
 git_branch: "<分支>"
 
-# 允许访问实例 7100 端口（签名客户端、gateway 所在网段）和 22 端口（运行本脚本的工作机）的网段。
-# 运行本脚本的机器的私网 IP 必须在 ssh_cidrs 里。
-entry_cidrs: ["172.31.0.0/20"]
-ssh_cidrs: ["172.31.0.0/20"]
+# slashing 日志的最短锁定天数（写进 setup 的 slashing_log_min_lock_days）。mainnet 至少 7。
+slashing_log_min_lock_days: 30
 
 # ---- 以下都是可选的，不写就用默认值 ----
 # setup 里的 max_keys（1 到 8192），默认 8192。
@@ -474,6 +579,26 @@ ssh_cidrs: ["172.31.0.0/20"]
 # x86_64 上 vCPU 数必须是偶数。
 # enclave_cpu_count: 2
 # enclave_memory_mib: 512
+
+# 节点列表：项数必须等于 threshold_m，顺序就是 signer / 份额的顺序。single 模式只有一项。
+nodes:
+  # 节点名：同时是 signer 名、IAM 角色名后缀、terraform 目录名后缀（deploy-<node_key>）。
+  # 只能用小写字母、数字和 . _ -，最长 48 个字符。
+  - node_key: "<节点名1>"
+    # AWS 区域、机型、AMI、子网。AMI 必须是同一区域的 Amazon Linux 2023，架构与上面的 arch 一致。
+    region: "<区域，例如 eu-west-3>"
+    instance_type: "<机型，例如 c6g.large>"
+    ami_id: "<ami-xxxxxxxxxxxxxxxxx>"
+    subnet_id: "<subnet-xxxxxxxxxxxxxxxxx>"
+    # 允许访问实例 7100 端口（签名客户端、gateway 所在网段）和 22 端口（运行本脚本的工作机）的网段。
+    # 运行本脚本的机器的私网 IP 必须在 ssh_cidr 里。
+    entry_cidr: ["172.31.0.0/20"]
+    ssh_cidr: ["172.31.0.0/20"]
+    # 这个节点自己的 mark bucket（S3 桶，事先开好 Object Lock 的 COMPLIANCE 默认保留期）。
+    # 两个节点不能共用一个桶。
+    mark_bucket: "<节点的桶名>"
+    # 桶策略要求的最短保留天数：至少 1，并且不能大于 slashing_log_min_lock_days。
+    mark_min_lock_days: 30
 """
 
 
@@ -493,7 +618,7 @@ def main(argv):
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(example_text())
         except OSError as e:
-            print("[错误] 写不了示例配置 %s: %s" % path, e, file=sys.stderr)
+            print("[错误] 写不了示例配置 %s: %s" % (path, e), file=sys.stderr)
             return 1
         print("[信息] 已写入示例配置: %s" % path)
         return 0

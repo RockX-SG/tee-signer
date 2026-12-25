@@ -100,11 +100,12 @@ stub aws <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 OUTPUT=json
+REGION="${AWS_REGION:-eu-west-3}"
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --output) OUTPUT="$2"; shift 2 ;;
-    --region) shift 2 ;;
+    --region) REGION="$2"; shift 2 ;;
     *) args+=("$1"); shift ;;
   esac
 done
@@ -132,14 +133,16 @@ case "${args[0]:-} ${args[1]:-}" in
   "ec2 describe-instance-types")
     printf '{"InstanceTypes":[{"InstanceType":"%s","SupportedArchitectures":["%s"],"NitroEnclavesSupport":"supported","VCpuInfo":{"DefaultVCpus":4}}]}\n' \
       "$(val --instance-types)" "$aws_arch" ;;
-  "ec2 describe-subnets") printf '{"Subnets":[{"SubnetId":"subnet-0123456789abcdef0","VpcId":"vpc-0123456789abcdef0"}]}\n' ;;
+  "ec2 describe-subnets") printf '{"Subnets":[{"SubnetId":"%s","VpcId":"vpc-0123456789abcdef0"}]}\n' "$(val --subnet-ids)" ;;
   "ec2 describe-instances")
     jq --arg id "$(val --instance-ids)" '
       . as $all | [$all | to_entries[] | select(.value.id == $id)][0].value as $n
       | {Reservations: [{Instances: [{InstanceId: $n.id, InstanceType: $n.type, Architecture: $n.arch,
           EnclaveOptions: {Enabled: true}, PrivateIpAddress: $n.ip, State: {Name: $n.state}}]}]}' "$ST/instances.json" ;;
   "ec2 wait ") : ;;
-  "s3api get-bucket-location") printf '{"LocationConstraint":"%s"}\n' "$(sed -n 's/^region: //p' "$SANDBOX/config.yml")" ;;
+  "s3api get-bucket-location")
+    if [ "$REGION" = us-east-1 ]; then printf '{"LocationConstraint":null}\n'
+    else printf '{"LocationConstraint":"%s"}\n' "$REGION"; fi ;;
   "s3api get-object-lock-configuration")
     printf '{"ObjectLockConfiguration":{"ObjectLockEnabled":"Enabled","Rule":{"DefaultRetention":{"Mode":"COMPLIANCE","Days":30}}}}\n' ;;
   "s3api get-bucket-lifecycle-configuration")
@@ -642,20 +645,30 @@ slashing_log_min_lock_days: 30
 fee_recipients: ["0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"]
 withdrawal_credentials: "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359"
 out_dir: "$SB/out"
-region: eu-west-3
-instance_type: $ITYPE
-ami_id: ami-0123456789abcdef0
-subnet_id: subnet-0123456789abcdef0
-mark_bucket: ["org-marks-calvin", "org-marks-ivy"]
-mark_min_lock_days: 30
-node_keys: ["calvin", "ivy"]
 git_url: "$REPO"
 git_branch: main
-entry_cidrs: ["$IP/32"]
-ssh_cidrs: ["$IP/32"]
+nodes:
+  - node_key: calvin
+    region: eu-west-3
+    instance_type: $ITYPE
+    ami_id: ami-0123456789abcdef0
+    subnet_id: subnet-0123456789abcdef0
+    entry_cidr: ["$IP/32"]
+    ssh_cidr: ["$IP/32"]
+    mark_bucket: org-marks-calvin
+    mark_min_lock_days: 30
+  - node_key: ivy
+    region: us-east-1
+    instance_type: $ITYPE
+    ami_id: ami-1123456789abcdef0
+    subnet_id: subnet-1123456789abcdef0
+    entry_cidr: ["$IP/32"]
+    ssh_cidr: ["$IP/32"]
+    mark_bucket: org-marks-ivy
+    mark_min_lock_days: 20
 YML
 export SANDBOX="$SB"   # 桩件要用
-ok "配置: $SB/config.yml（arch $HOST_ARCH，节点 calvin、ivy，网络 hoodi）"
+ok "配置: $SB/config.yml（arch $HOST_ARCH，节点 calvin[eu-west-3]、ivy[us-east-1]，网络 hoodi）"
 
 # ---------------------------------------------------------------- B.
 section "B. deploy.sh（不带 --apply）：停在 tf-prepare"
@@ -678,7 +691,7 @@ if run c PTY -- -c "$SB/config.yml" --apply --from tf-apply && clean "$SB/logs/c
   check "PKI 目录是 700、根私钥是 600" "[ \$(stat -c %a $SB/out/cert) = 700 ] && [ \$(stat -c %a $SB/out/cert/root-ca-key.pem) = 600 ]"
   check "writer credentials（密文 0600）和 access key 的 ID" "[ \$(stat -c %a $SB/out/credentials/calvin.kms) = 600 ] && [ -s $SB/out/credentials/ivy.access-key-id.txt ]"
   check "每个 record writer 只建了 1 把 access key" "[ \$(wc -l < $SB/state/access-keys/signer-record-writer-calvin) -eq 1 ] && [ \$(wc -l < $SB/state/access-keys/signer-record-writer-ivy) -eq 1 ]"
-  check "cluster.conf 和两个 setup" "[ -s $SB/out/setups/cluster.conf ] && [ -s $SB/out/setups/calvin.setup ] && [ -s $SB/out/setups/ivy.setup ]"
+  check "cluster.conf 和两个 setup（含跨区域配置）" "[ -s $SB/out/setups/cluster.conf ] && [ -s $SB/out/setups/calvin.setup ] && [ -s $SB/out/setups/ivy.setup ] && grep -qxF 'slashing_log_store.region = eu-west-3' $SB/out/setups/cluster.conf && grep -qxF 'slashing_log_store.region = us-east-1' $SB/out/setups/cluster.conf"
   check "gateway.yml、cloud-*.json、cluster.json" "[ -s $SB/out/gateway/gateway.yml ] && [ -s $SB/out/gateway/cloud-calvin.json ] && [ -s $SB/out/gateway/cloud-ivy.json ] && [ -s $SB/out/gateway/cluster.json ]"
   check "两个节点都装上了（unit 文件在位）" "[ -f $SB/remote/calvin/etc/systemd/system/signer-runner.service ] && [ -f $SB/remote/ivy/etc/systemd/system/signer-runner.service ]"
   check "setup 原样放到实例上" "a=\$(sha $SB/out/setups/calvin.setup); b=\$(sha $SB/remote/calvin/opt/signer-runner/signer.setup); [ \$a = \$b ]"
@@ -816,17 +829,18 @@ slashing_log_min_lock_days: 365
 fee_recipients: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
 withdrawal_credentials: "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359"
 out_dir: "$SB/out-main"
-region: eu-west-3
-instance_type: $ITYPE
-ami_id: ami-0123456789abcdef0
-subnet_id: subnet-0123456789abcdef0
-mark_bucket: ["org-marks-solo"]
-mark_min_lock_days: 30
-node_keys: ["solo"]
 git_url: "$REPO"
 git_branch: main
-entry_cidrs: ["$IP/32"]
-ssh_cidrs: ["$IP/32"]
+nodes:
+  - node_key: solo
+    region: eu-west-3
+    instance_type: $ITYPE
+    ami_id: ami-0123456789abcdef0
+    subnet_id: subnet-0123456789abcdef0
+    entry_cidr: ["$IP/32"]
+    ssh_cidr: ["$IP/32"]
+    mark_bucket: org-marks-solo
+    mark_min_lock_days: 30
 YML
 # aws 的桩件按 config.yml 判断架构；两个配置的架构相同。
 if run f PTY -- -c "$SB/config-main.yml" --apply && clean "$SB/logs/f" && has "$SB/logs/f" "mainnet：key_policy_locked = true"; then

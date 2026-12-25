@@ -4,7 +4,7 @@
 #   set -euo pipefail
 #   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 #   . "$SCRIPT_DIR/lib.sh"
-#   cfg_load /abs/config.yml      # 之后用 cfg KEY / cfg_list KEY / cfg_at KEY I 取值
+#   cfg_load /abs/config.yml      # 之后用 cfg KEY / cfg_list KEY / cfg_at KEY I / cfg_node_list KEY I 取值
 #
 # 无状态文件：每个脚本只依赖配置、$out_dir 里已有的产物和 terraform 的输出，
 # 所以每个步骤脚本都能单独运行，也都能重复运行。
@@ -178,8 +178,10 @@ need_python_libs() {
 }
 
 # cfg_load 配置路径：用 config.py 校验并把配置和派生值装进关联数组 CFG。
-# 标量用 cfg KEY 取；列表用 cfg_list KEY（换行分隔）、cfg_count KEY、cfg_at KEY 下标 取。
-# 第 i 个节点的 node_keys、tf_dir、parent_role_name、mark_bucket 下标一一对应。
+# 标量用 cfg KEY 取；列表用 cfg_list KEY（换行分隔）、cfg_count KEY、cfg_at KEY 下标 取；
+# 每个节点的列表字段（entry_cidr、ssh_cidr）用 cfg_node_list KEY 下标 取。
+# 第 i 个节点的 node_keys、tf_dir、parent_role_name、mark_bucket、node_region、node_instance_type、
+# node_ami_id、node_subnet_id、node_mark_min_lock_days 下标一一对应。
 declare -A CFG=()
 CONFIG=""
 OUT_DIR=""
@@ -207,8 +209,8 @@ cfg_load() {
   fi
   OUT_DIR="$(cfg out_dir)"
   mkdir -p "$OUT_DIR" || die "无法创建输出目录: $OUT_DIR"
-  # aws cli 和 terraform 用配置里的区域；terraform 的 provider 读的是 tfvars 的 region。
-  export AWS_REGION="$(cfg region)" AWS_DEFAULT_REGION="$(cfg region)"
+  # 各节点可以位于不同区域（按节点传 --region），这里用第一个节点的区域作为 aws cli 的默认区域（供 sts/iam 等全局调用）。
+  export AWS_REGION="$(cfg default_region)" AWS_DEFAULT_REGION="$(cfg default_region)"
   # 各节点的 terraform 目录共用一份 provider 缓存，init 只下载一次。
   export TF_PLUGIN_CACHE_DIR="$OUT_DIR/.terraform.d/plugin-cache"
   mkdir -p "$TF_PLUGIN_CACHE_DIR" || die "无法创建 $TF_PLUGIN_CACHE_DIR"
@@ -237,6 +239,10 @@ cfg_at() { # 列表第 I 项（从 0 起）
   line="$(printf '%s\n' "$v" | sed -n "$((i + 1))p")"
   [ -n "$line" ] || die "内部错误: $1 没有第 $((i + 1)) 项"
   printf '%s\n' "$line"
+}
+
+cfg_node_list() { # 节点 I 的列表字段（如 entry_cidr、ssh_cidr），换行分隔，末尾没有换行
+  cfg_list "node_${2}_${1}"
 }
 
 # ---- terraform ----

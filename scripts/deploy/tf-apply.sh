@@ -20,7 +20,6 @@ cfg_load "${CONFIG:-$(default_config)}"
 for c in aws terraform jq; do need_cmd "$c" "check-aws-env 步骤会装"; done
 
 NETWORK="$(cfg network)"
-REGION="$(cfg region)"
 ARCH="$(cfg arch)"
 ARCH_WANT=x86_64
 if [ "$ARCH" = aarch64 ]; then ARCH_WANT=arm64; fi
@@ -91,6 +90,7 @@ for ((i = 0; i < N; i++)); do
   nk="$(cfg_at node_keys "$i")"
   dir="$(cfg_at tf_dir "$i")"
   role="$(cfg_at parent_role_name "$i")"
+  n_region="$(cfg_at node_region "$i")"
   outputs="$(tf_outputs "$dir")"
   instance_id="$(tf_req "$outputs" instance_id)"
   parent_arn="$(tf_req "$outputs" parent_role_arn)"
@@ -99,20 +99,20 @@ for ((i = 0; i < N; i++)); do
   [ "$parent_arn" = "$ACCT_PREFIX:role/$role" ] ||
     die "节点 $nk 的父进程角色是 $parent_arn，算 pcr3 时用的是 $ACCT_PREFIX:role/$role。密钥策略里的 PCR3 因此对不上，enclave 拿不到密钥"$'\n'"  → $dir 里的 terraform.tfvars（admin_role_arn）与已有的 state 不一致，请人工检查"
   if [ "$NETWORK" = mainnet ]; then
-    policy="$(aws kms get-key-policy --key-id "$kms_arn" --policy-name default --query Policy --output text)" ||
+    policy="$(aws kms get-key-policy --region "$n_region" --key-id "$kms_arn" --policy-name default --query Policy --output text)" ||
       die "读不到 KMS 密钥策略: $kms_arn"
     case "$policy" in
       *kms:PutKeyPolicy*)
         die "节点 $nk 的 KMS 密钥策略里还有 kms:PutKeyPolicy，没有锁定（mainnet 的 runner 会拒绝启动）: $kms_arn" ;;
     esac
   fi
-  state="$(aws ec2 describe-instances --instance-ids "$instance_id" --output json | jq -r '.Reservations[0].Instances[0].State.Name // ""')"
+  state="$(aws ec2 describe-instances --region "$n_region" --instance-ids "$instance_id" --output json | jq -r '.Reservations[0].Instances[0].State.Name // ""')"
   if [ "$state" != running ]; then
-    log_info "等待实例 $instance_id 进入 running（节点 $nk）…"
-    aws ec2 wait instance-running --instance-ids "$instance_id" >/dev/null ||
+    log_info "等待实例 $instance_id 进入 running（节点 $nk，$n_region）…"
+    aws ec2 wait instance-running --region "$n_region" --instance-ids "$instance_id" >/dev/null ||
       die "实例 $instance_id 在 10 分钟内没有进入 running（最后看到的状态: $state）"
   fi
-  inst="$(aws ec2 describe-instances --instance-ids "$instance_id" --output json | jq -c '.Reservations[0].Instances[0] // empty')"
+  inst="$(aws ec2 describe-instances --region "$n_region" --instance-ids "$instance_id" --output json | jq -c '.Reservations[0].Instances[0] // empty')"
   [ -n "$inst" ] || die "找不到实例 $instance_id"
   inst_arch="$(jq -r '.Architecture' <<<"$inst")"
   [ "$inst_arch" = "$ARCH_WANT" ] || die "实例 $instance_id 的架构是 $inst_arch，配置的 arch 是 $ARCH"
@@ -120,8 +120,9 @@ for ((i = 0; i < N; i++)); do
     die "实例 $instance_id 没有启用 Nitro Enclaves（EnclaveOptions.Enabled 不为 true）"
   ip="$(jq -r '.PrivateIpAddress // ""' <<<"$inst")"
   [ -n "$ip" ] || die "实例 $instance_id 没有私网 IP"
-  SUMMARY+="$(printf '%-12s %-20s %-16s %s\n' "$nk" "$instance_id" "$ip" "${kms_arn##*/}")"
+  SUMMARY+="$(printf '%-12s %-14s %-20s %-16s %s\n' "$nk" "$n_region" "$instance_id" "$ip" "${kms_arn##*/}")"
 done
 
-printf '\n节点         实例                 私网 IP           KMS key\n%s' "$SUMMARY"
-log_ok "Terraform 已应用，$N 个节点核对通过（$REGION）"
+REGIONS="$(cfg_list node_region | sort -u | tr '\n' ',' | sed 's/,$//')"
+printf '\n节点         区域           实例                 私网 IP           KMS key\n%s' "$SUMMARY"
+log_ok "Terraform 已应用，$N 个节点核对通过（$REGIONS）"

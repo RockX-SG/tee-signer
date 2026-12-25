@@ -10,3 +10,5 @@
 | 测试 | `selftest.sh`、`selftest-flow.sh` |
 
 用法：`scripts/deploy/deploy.sh -c /abs/config.yml`。找不到配置时会在那里生成一份示例并退出。默认停在 `terraform plan`，加 `--apply` 才会确认后 apply 并继续；每一步都能用 `X.sh -c CONFIG` 单独运行，重复运行会跳过已完成的部分。
+
+配置中的节点信息写在 `nodes` 列表下（每项包含 `node_key`、`region`、`instance_type`、`ami_id`、`subnet_id`、`entry_cidr`、`ssh_cidr`、`mark_bucket`、`mark_min_lock_days`），各节点可独立指定 AWS 区域、机型、子网、网段与 mark 桶。

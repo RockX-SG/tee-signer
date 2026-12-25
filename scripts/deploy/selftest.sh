@@ -47,18 +47,46 @@ slashing_log_min_lock_days: 30
 fee_recipients: ["0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"]
 withdrawal_credentials: "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359"
 out_dir: "$TMP/out"
-region: eu-west-3
-instance_type: c6g.large
-ami_id: ami-0123456789abcdef0
-subnet_id: subnet-0123456789abcdef0
-mark_bucket: ["org-marks-calvin", "org-marks-ivy", "org-marks-eason", "org-marks-lj"]
-mark_min_lock_days: 30
-node_keys: ["calvin", "ivy", "eason", "lj"]
 git_url: https://github.com/RockX-SG/tee-signer.git
 git_branch: main
-entry_cidrs: ["172.31.0.0/20"]
-ssh_cidrs: ["172.31.0.0/20"]
 max_keys: 1024
+nodes:
+  - node_key: calvin
+    region: eu-west-3
+    instance_type: c6g.large
+    ami_id: ami-0123456789abcdef0
+    subnet_id: subnet-0123456789abcdef0
+    entry_cidr: ["172.31.0.0/20"]
+    ssh_cidr: ["172.31.0.0/20"]
+    mark_bucket: org-marks-calvin
+    mark_min_lock_days: 30
+  - node_key: ivy
+    region: us-east-1
+    instance_type: c6g.xlarge
+    ami_id: ami-1123456789abcdef0
+    subnet_id: subnet-1123456789abcdef0
+    entry_cidr: ["10.0.0.0/16"]
+    ssh_cidr: ["10.0.1.0/24"]
+    mark_bucket: org-marks-ivy
+    mark_min_lock_days: 20
+  - node_key: eason
+    region: eu-west-3
+    instance_type: c6g.large
+    ami_id: ami-0123456789abcdef0
+    subnet_id: subnet-0123456789abcdef0
+    entry_cidr: ["172.31.0.0/20"]
+    ssh_cidr: ["172.31.0.0/20"]
+    mark_bucket: org-marks-eason
+    mark_min_lock_days: 30
+  - node_key: lj
+    region: eu-west-3
+    instance_type: c6g.large
+    ami_id: ami-0123456789abcdef0
+    subnet_id: subnet-0123456789abcdef0
+    entry_cidr: ["172.31.0.0/20"]
+    ssh_cidr: ["172.31.0.0/20"]
+    mark_bucket: org-marks-lj
+    mark_min_lock_days: 30
 YML
 
 # ---------------------------------------------------------------- 1. 语法
@@ -133,17 +161,26 @@ def loaded(obj):
 c = loaded(base)
 assert c["tf_dir"][1] == c["out_dir"] + "/deploy-ivy"
 assert c["parent_role_name"][0] == "signer-parent-calvin"
+assert c["node_region"] == ["eu-west-3", "us-east-1", "eu-west-3", "eu-west-3"]
+assert c["default_region"] == "eu-west-3"
 assert c["withdrawal_cred"] == "0x01" + "00" * 11 + "fb6916095ca1df60bb79ce92ce3ea74c37c5d359"
 assert c["fee_recipients"] == ["0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"]
 assert (c["signing_mode"], c["change_delay_seconds"], c["key_policy_locked"], c["nitro_suffix"]) == ("threshold", 120, "false", "-hoodi")
 main = copy.deepcopy(base)
-main.update(network="mainnet", slashing_log_min_lock_days=7, mark_min_lock_days=7)
+main.update(network="mainnet", slashing_log_min_lock_days=7)
+for n in main["nodes"]:
+    n["mark_min_lock_days"] = 7
 c = loaded(main)
 assert (c["change_delay_seconds"], c["key_policy_locked"], c["nitro_suffix"]) == (172800, "true", "")
 
 def change(**kw):
     d = copy.deepcopy(base)
     d.update(kw)
+    return errors(d)
+
+def change_node(idx=0, **kw):
+    d = copy.deepcopy(base)
+    d["nodes"][idx].update(kw)
     return errors(d)
 
 AB = "0x" + "ab" * 32
@@ -153,26 +190,19 @@ cases = [
     ("single 的门限", dict(mode="single", threshold_n=2), "都必须是 1"),
     ("2n - m", dict(threshold_n=3, threshold_m=5), "2n - m >= 2"),
     ("m < n", dict(threshold_n=5, threshold_m=4), "不能小于 threshold_n"),
-    ("节点数", dict(node_keys=["calvin", "ivy"]), "必须等于 threshold_m"),
-    ("大写节点名", dict(node_keys=["Calvin", "ivy", "eason", "lj"]), "不能做节点名"),
-    ("重复节点名", dict(node_keys=["calvin", "calvin", "eason", "lj"]), "有重复的节点名"),
+    ("节点数", dict(nodes=base["nodes"][:2]), "必须等于 threshold_m"),
+    ("nodes 不是列表", dict(nodes={"node": base["nodes"][0]}), "需要是节点列表"),
+    ("nodes 为空", dict(nodes=[]), "不能是空列表"),
+    ("nodes 项不是映射", dict(nodes=["calvin"]), "每个节点需要是 key: value 的映射"),
     ("审批人个数", dict(approvers=[AB]), "2 到 8"),
     ("approvals_needed 下限", dict(approvals_needed=1), "至少是 2"),
     ("approvals_needed 过半", dict(approvals_needed=2, approvers=[AB, AB + "00", AB + "01", AB + "02"]), "超过半数"),
     ("approvals_needed 上限", dict(approvals_needed=4), "不能超过审批人数"),
     ("mainnet 锁定天数", dict(network="mainnet", slashing_log_min_lock_days=6), "mainnet 至少是"),
-    ("mark_min_lock_days", dict(mark_min_lock_days=31), "不能大于 slashing_log_min_lock_days"),
     ("burn 地址", dict(fee_recipients=["0x000000000000000000000000000000000000dEaD"]), "占位 burn 地址"),
     ("EIP-55", dict(withdrawal_credentials="0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d358"), "EIP-55"),
     ("地址没加引号", dict(withdrawal_credentials=0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed), "整数"),
-    ("桶的个数", dict(mark_bucket=["org-marks-calvin"]), "桶的个数"),
-    ("重复的桶", dict(mark_bucket=["org-marks-a"] * 4), "有重复的桶名"),
-    ("桶名", dict(mark_bucket=["Bad_Name", "b-marks-2", "b-marks-3", "b-marks-4"]), "不是合法的 S3 桶名"),
     ("out_dir", dict(out_dir="relative/path"), "绝对路径"),
-    ("区域", dict(region="eu-west-3-x"), "区域名不对"),
-    ("ami", dict(ami_id="ami-XYZ"), "形如 ami-"),
-    ("子网", dict(subnet_id="subnet-XYZ"), "形如 subnet-"),
-    ("CIDR 主机位", dict(entry_cidrs=["172.31.0.1/20"]), "主机位要为 0"),
     ("vCPU 奇数", dict(arch="x86_64", enclave_cpu_count=3), "偶数"),
     ("未知项", dict(terrafom_deploy_dirs=[]), "未知的配置项"),
     ("占位符", dict(git_branch="<分支>"), "占位符"),
@@ -180,18 +210,45 @@ cases = [
 for name, kw, want in cases:
     got = change(**kw)
     assert got is not None and want in got, "%s: 期望报错含「%s」，实际: %s" % (name, want, got)
+
+node_cases = [
+    ("大写节点名", 0, dict(node_key="Calvin"), "不能做节点名"),
+    ("重复节点名", 1, dict(node_key="calvin"), "有重复的节点名"),
+    ("mark_bucket 是数组", 0, dict(mark_bucket=["org-marks-calvin"]), "需要是字符串"),
+    ("重复的桶", 1, dict(mark_bucket="org-marks-calvin"), "有重复的桶名"),
+    ("桶名", 0, dict(mark_bucket="Bad_Name"), "不是合法的 S3 桶名"),
+    ("mark_min_lock_days", 0, dict(mark_min_lock_days=31), "不能大于 slashing_log_min_lock_days"),
+    ("区域", 0, dict(region="eu-west-3-x"), "区域名不对"),
+    ("ami", 0, dict(ami_id="ami-XYZ"), "形如 ami-"),
+    ("子网", 0, dict(subnet_id="subnet-XYZ"), "形如 subnet-"),
+    ("CIDR 主机位", 0, dict(entry_cidr=["172.31.0.1/20"]), "主机位要为 0"),
+    ("entry_cidr 不是数组", 0, dict(entry_cidr="172.31.0.0/20"), "需要是字符串数组"),
+    ("ssh_cidr 不是数组", 0, dict(ssh_cidr="172.31.0.0/20"), "需要是字符串数组"),
+    ("节点未知项", 0, dict(entry_cidrs=["172.31.0.0/20"]), "未知的节点配置项"),
+    ("节点占位符", 0, dict(mark_bucket="<节点的桶名>"), "占位符"),
+]
+for name, idx, kw, want in node_cases:
+    got = change_node(idx, **kw)
+    assert got is not None and want in got, "%s: 期望报错含「%s」，实际: %s" % (name, want, got)
+
 d = copy.deepcopy(base)
 del d["approvers"]
 assert "缺少必填项 approvers" in errors(d)
+d = copy.deepcopy(base)
+del d["nodes"][0]["region"]
+assert "缺少必填项 region" in errors(d)
 assert "重复出现" in errors(text=open(path, encoding="utf-8").read() + "\nnetwork: hoodi\n")
+assert "nodes[0].region 重复出现" in errors(text=open(path, encoding="utf-8").read().replace(
+    "    region: eu-west-3\n", "    region: eu-west-3\n    region: us-east-1\n", 1))
 assert "YAML 语法错误" in errors(text="arch: [x86_64\nnetwork: hoodi\n")
 d = copy.deepcopy(base)
-d.update(approvals_needed=1, mark_min_lock_days=40, region="nope")
+d.update(approvals_needed=1)
+d["nodes"][0].update(mark_min_lock_days=40, region="nope")
 got = errors(d)
 assert all(s in got for s in ("至少是 2", "不能大于 slashing_log_min_lock_days", "区域名不对")), got
-print("配置校验通过（%d 条规则）" % len(cases))
+print("配置校验通过（%d 条规则）" % (len(cases) + len(node_cases)))
 PY
-)"; then ok "配置校验：合法配置、28 条规则、缺项、重复 key、语法错误、多个错误一起报"; else bad "配置校验: $out"; fi
+)"; then ok "配置校验：合法配置、35 条规则、缺项、重复 key（顶层与节点内）、语法错误、多个错误一起报"; else bad "配置校验: $out"; fi
 "$PYTHON" "$SCRIPT_DIR/config.py" example "$TMP/example.yml" >/dev/null 2>&1 || bad "example 写不了文件"
 if "$PYTHON" "$SCRIPT_DIR/config.py" example "$TMP/example.yml" >/dev/null 2>&1; then
   bad "example 不该覆盖已有文件"
@@ -222,8 +279,20 @@ if R tfvars --config "$TMP/config.yml" --node-index 0 --pcrs-file "$TMP/pcrs.txt
   )
   miss=""
   while IFS= read -r l; do grep -qxF -- "$l" "$TMP/tfvars" || miss="$miss\n  缺少: $l"; done < <(printf '%s\n' "${want_lines[@]}")
-  if [ -z "$miss" ]; then ok "tfvars（plan.md 的模板）"; else bad "tfvars:$miss"; fi
+  if [ -z "$miss" ]; then ok "tfvars（节点 0，plan.md 的模板）"; else bad "tfvars:$miss"; fi
 else bad "tfvars 渲染失败: $(cat "$TMP/err")"; fi
+if R tfvars --config "$TMP/config.yml" --node-index 1 --pcrs-file "$TMP/pcrs.txt" --pcr3 "$P3" \
+  --admin-role-arn "$ADMIN" --ssh-key "$TMP/id_ed25519.pub" >"$TMP/tfvars1" 2>"$TMP/err" &&
+  grep -qxF 'region        = "us-east-1"' "$TMP/tfvars1" &&
+  grep -qxF 'instance_type = "c6g.xlarge"' "$TMP/tfvars1" &&
+  grep -qxF 'ami_id        = "ami-1123456789abcdef0"' "$TMP/tfvars1" &&
+  grep -qxF 'subnet_id     = "subnet-1123456789abcdef0"' "$TMP/tfvars1" &&
+  grep -qxF 'mark_bucket         = "org-marks-ivy"' "$TMP/tfvars1" &&
+  grep -qxF 'mark_min_lock_days  = 20' "$TMP/tfvars1" &&
+  grep -qxF 'entry_cidrs = ["10.0.0.0/16"]            # 签名客户端（gateway/工作机）所在网段' "$TMP/tfvars1" &&
+  grep -qxF 'ssh_cidrs      = ["10.0.1.0/24"]       # 仅工作机私网 IP（SSH 走跳板）' "$TMP/tfvars1"; then
+  ok "tfvars（节点 1：按节点独立区域、机型、子网、网段、保留天数）"
+else bad "tfvars 节点 1: $(cat "$TMP/tfvars1" "$TMP/err")"; fi
 sed 's/^arch: aarch64/arch: x86_64/' "$TMP/config.yml" >"$TMP/config-x86.yml"
 if [ "$(R parent-env --config "$TMP/config.yml" --vcpus 2 | grep -x 'CPU_COUNT=.*')" = "CPU_COUNT=1" ] &&
   [ "$(R parent-env --config "$TMP/config.yml" --vcpus 4 | grep -x 'CPU_COUNT=.*')" = "CPU_COUNT=2" ] &&
@@ -249,12 +318,12 @@ fork_schedule = 2048 0x60000910
 EOF
 cat >"$TMP/nodes.json" <<EOF
 [{"node_key": "calvin", "kms_key_arn": "arn:aws:kms:eu-west-3:111122223333:key/11111111-2222-3333-4444-555555555555", "kms_key_creation_date": "2026-11-20T06:59:28Z"},
- {"node_key": "ivy", "kms_key_arn": "arn:aws:kms:eu-west-3:111122223333:key/66666666-7777-8888-9999-000000000000", "kms_key_creation_date": "2026-11-21T06:59:28Z"},
+ {"node_key": "ivy", "kms_key_arn": "arn:aws:kms:us-east-1:111122223333:key/66666666-7777-8888-9999-000000000000", "kms_key_creation_date": "2026-11-21T06:59:28Z"},
  {"node_key": "eason", "kms_key_arn": "arn:aws:kms:eu-west-3:111122223333:key/66666666-7777-8888-9999-000000000001", "kms_key_creation_date": "2026-11-22T06:59:28Z"},
  {"node_key": "lj", "kms_key_arn": "arn:aws:kms:eu-west-3:111122223333:key/66666666-7777-8888-9999-000000000002", "kms_key_creation_date": "2026-11-23T06:59:28Z"}]
 EOF
-signer_block() { # signer_block 节点名 桶 key的UUID 日期
-  printf '[signer %s]\nplatform = nitro\nslashing_log_store.bucket = %s\nslashing_log_store.region = eu-west-3\nsealing_key_release.region = eu-west-3\nsealing_key_release.kms_key_id = arn:aws:kms:eu-west-3:111122223333:key/%s\nsealing_key_release.kms_key_creation_date = %s\n\n' "$1" "$2" "$3" "$4"
+signer_block() { # signer_block 节点名 桶 区域 key的UUID 日期
+  printf '[signer %s]\nplatform = nitro\nslashing_log_store.bucket = %s\nslashing_log_store.region = %s\nsealing_key_release.region = %s\nsealing_key_release.kms_key_id = arn:aws:kms:%s:111122223333:key/%s\nsealing_key_release.kms_key_creation_date = %s\n\n' "$1" "$2" "$3" "$3" "$3" "$4" "$5"
 }
 {
   cat <<EOF
@@ -296,10 +365,10 @@ deposit_policy.withdrawal_credentials = 0x010000000000000000000000fb6916095ca1df
 deposit_policy.allowed_deposit_amounts = 32 ETH
 
 EOF
-  signer_block calvin org-marks-calvin 11111111-2222-3333-4444-555555555555 2026-11-20T06:59:28Z
-  signer_block ivy org-marks-ivy 66666666-7777-8888-9999-000000000000 2026-11-21T06:59:28Z
-  signer_block eason org-marks-eason 66666666-7777-8888-9999-000000000001 2026-11-22T06:59:28Z
-  signer_block lj org-marks-lj 66666666-7777-8888-9999-000000000002 2026-11-23T06:59:28Z
+  signer_block calvin org-marks-calvin eu-west-3 11111111-2222-3333-4444-555555555555 2026-11-20T06:59:28Z
+  signer_block ivy org-marks-ivy us-east-1 66666666-7777-8888-9999-000000000000 2026-11-21T06:59:28Z
+  signer_block eason org-marks-eason eu-west-3 66666666-7777-8888-9999-000000000001 2026-11-22T06:59:28Z
+  signer_block lj org-marks-lj eu-west-3 66666666-7777-8888-9999-000000000002 2026-11-23T06:59:28Z
 } >"$TMP/cluster.want"
 # 文件以最后一个 signer 段的最后一行结束，后面没有空行。
 sed -i -e '$ { /^$/d }' "$TMP/cluster.want"
@@ -315,8 +384,12 @@ cat >"$TMP/nodes.json" <<EOF
 [{"node_key": "calvin", "private_ip": "172.31.48.74", "setup_sha256": "$S1", "key_release_sha256": ""},
  {"node_key": "ivy", "private_ip": "172.31.48.75", "setup_sha256": "$S2", "key_release_sha256": ""}]
 EOF
-sed -e 's/^node_keys: .*/node_keys: ["calvin", "ivy"]/' -e 's/^mark_bucket: .*/mark_bucket: ["org-marks-calvin", "org-marks-ivy"]/' \
-  -e 's/^threshold_m: 4/threshold_m: 2/' -e 's/^threshold_n: 3/threshold_n: 2/' "$TMP/config.yml" >"$TMP/config-2.yml"
+"$PYTHON" - "$TMP/config.yml" "$TMP/config-2.yml" <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+d["threshold_n"], d["threshold_m"], d["nodes"] = 2, 2, d["nodes"][:2]
+yaml.safe_dump(d, open(sys.argv[2], "w", encoding="utf-8"), sort_keys=False)
+PY
 CHAIN="$SCRIPT_DIR/../../governance/chains/hoodi.json"
 if [ ! -s "$CHAIN" ]; then
   log_warn "仓库里找不到 governance/chains/hoodi.json，跳过 gateway.yml 的测试"
@@ -380,17 +453,18 @@ slashing_log_min_lock_days: 365
 fee_recipients: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
 withdrawal_credentials: "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359"
 out_dir: "$TMP/out"
-region: eu-west-3
-instance_type: c5a.xlarge
-ami_id: ami-0123456789abcdef0
-subnet_id: subnet-0123456789abcdef0
-mark_bucket: ["org-marks-calvin"]
-mark_min_lock_days: 30
-node_keys: ["calvin"]
 git_url: https://github.com/RockX-SG/tee-signer.git
 git_branch: main
-entry_cidrs: ["172.31.0.0/20"]
-ssh_cidrs: ["172.31.0.0/20"]
+nodes:
+  - node_key: calvin
+    region: eu-west-3
+    instance_type: c5a.xlarge
+    ami_id: ami-0123456789abcdef0
+    subnet_id: subnet-0123456789abcdef0
+    entry_cidr: ["172.31.0.0/20"]
+    ssh_cidr: ["172.31.0.0/20"]
+    mark_bucket: org-marks-calvin
+    mark_min_lock_days: 30
 YML
 CHAIN="$SCRIPT_DIR/../../governance/chains/mainnet.json"
 if [ -s "$CHAIN" ] && R gateway-yml --config "$TMP/config-main.yml" --pcrs-file "$TMP/pcrs.txt" --chain-json "$CHAIN" \
@@ -440,12 +514,14 @@ if out="$(bash -c '
     . "$SCRIPT_DIR/lib.sh"
     cfg_load "$2"
     [ "$(cfg_count node_keys)" = 4 ] && [ "$(cfg_at tf_dir 1)" = "$3/out/deploy-ivy" ] &&
-      [ "$(cfg_at mark_bucket 2)" = "org-marks-eason" ] && [ "$(cfg parent_role_name 0)" = "signer-parent-calvin" ] &&
+      [ "$(cfg_at mark_bucket 2)" = "org-marks-eason" ] && [ "$(cfg_at parent_role_name 0)" = "signer-parent-calvin" ] &&
+      [ "$(cfg_at node_region 0)" = "eu-west-3" ] && [ "$(cfg_at node_region 1)" = "us-east-1" ] &&
+      [ "$(cfg_at node_mark_min_lock_days 1)" = "20" ] &&
       [ "$(cfg key_policy_locked)" = false ] && [ "$(cfg change_delay_seconds)" = 120 ] &&
-      [ "$(cfg_count ssh_cidrs)" = 1 ] && [ "$(cfg_list ssh_cidrs)" = "172.31.0.0/20" ] &&
-      [ "$(cfg_count entry_cidrs)" = 1 ] && [ "$(cfg_list entry_cidrs)" = "172.31.0.0/20" ] &&
+      [ "$(cfg_node_list ssh_cidr 0)" = "172.31.0.0/20" ] && [ "$(cfg_node_list ssh_cidr 1)" = "10.0.1.0/24" ] &&
+      [ "$(cfg_node_list entry_cidr 0)" = "172.31.0.0/20" ] && [ "$(cfg_node_list entry_cidr 1)" = "10.0.0.0/16" ] &&
       [ "$(cfg_list fee_recipients)" = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed" ] && [ "$AWS_REGION" = eu-west-3 ]
-  ' _ "$SCRIPT_DIR" "$TMP/config.yml" "$TMP" 2>&1)"; then ok "cfg_load / cfg / cfg_at / cfg_list"; else bad "cfg_load: $out"; fi
+  ' _ "$SCRIPT_DIR" "$TMP/config.yml" "$TMP" 2>&1)"; then ok "cfg_load / cfg / cfg_at / cfg_list / cfg_node_list"; else bad "cfg_load: $out"; fi
 check_pcrs "$TMP/pcrs.txt" && ok "check_pcrs" || bad "check_pcrs"
 printf 'PCR0 %s\n' "$P0" >"$TMP/short.txt"
 if pcrs_file_ok "$TMP/short.txt"; then bad "pcrs_file_ok 该拒绝不完整的记录"; else ok "pcrs_file_ok 拒绝不完整的记录"; fi

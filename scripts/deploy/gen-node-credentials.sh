@@ -35,8 +35,12 @@ for c in aws jq base64 shred terraform; do need_cmd "$c"; done
 dir="$(readlink -f "$TF_DIR_ARG")"
 [ -d "$dir" ] || die "目录不存在: $TF_DIR_ARG"
 nk=""
+n_region=""
 for ((i = 0; i < $(cfg_count node_keys); i++)); do
-  [ "$(cfg_at tf_dir "$i")" = "$dir" ] && nk="$(cfg_at node_keys "$i")"
+  if [ "$(cfg_at tf_dir "$i")" = "$dir" ]; then
+    nk="$(cfg_at node_keys "$i")"
+    n_region="$(cfg_at node_region "$i")"
+  fi
 done
 [ -n "$nk" ] || die "$dir 不是这份配置里任何一个节点的 Terraform 目录（应当是 <out_dir>/deploy-<node_key>）"
 
@@ -56,14 +60,14 @@ kms_arn="$(tf_req "$outputs" kms_key_arn)"
 user="$(tf_req "$outputs" record_writer_user)"
 [ "$user" = "signer-record-writer-$nk" ] || die "节点 $nk 的 record writer 是 $user，预期 signer-record-writer-$nk"
 case "$kms_arn" in
-  "arn:aws:kms:$(cfg region):"[0-9]*":key/"*) ;;
-  *) die "节点 $nk 的 kms_key_arn 不在区域 $(cfg region): $kms_arn" ;;
+  "arn:aws:kms:$n_region:"[0-9]*":key/"*) ;;
+  *) die "节点 $nk 的 kms_key_arn 不在区域 $n_region: $kms_arn" ;;
 esac
 region="${kms_arn#arn:aws:kms:}"
 region="${region%%:*}"
 
 # 先确认当前凭证能读到这把密钥（也就是密钥的管理员）。
-aws kms describe-key --key-id "$kms_arn" --output text --query 'KeyMetadata.KeyArn' >/dev/null ||
+aws kms describe-key --region "$region" --key-id "$kms_arn" --output text --query 'KeyMetadata.KeyArn' >/dev/null ||
   die "读不了 KMS 密钥 $kms_arn"$'\n'"  → 当前 AWS 身份必须是这把密钥的管理员角色（admin_role_arn）"
 
 n="$(aws iam list-access-keys --user-name "$user" --output json | jq -r '.AccessKeyMetadata | length')"

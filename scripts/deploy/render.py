@@ -85,14 +85,11 @@ def read_nodes(path, need=()):
 def node(cfg, index):
     try:
         i = int(index)
-        return {
-            "node_key": cfg["node_keys"][i],
-            "tf_dir": cfg["tf_dir"][i],
-            "parent_role_name": cfg["parent_role_name"][i],
-            "mark_bucket": cfg["mark_bucket"][i],
-        }
-    except (ValueError, IndexError):
-        fail("node-index %s 超出范围（node_keys 有 %d 项）" % (index, len(cfg["node_keys"])))
+        if i < 0:
+            raise IndexError
+        return cfg["nodes"][i]
+    except (TypeError, ValueError, IndexError):
+        fail("node-index %s 超出范围（nodes 有 %d 项）" % (index, len(cfg["nodes"])))
 
 
 def hcl_list(items):
@@ -137,10 +134,10 @@ def render_tfvars(cfg, a):
         "# 私网部署：NAT 子网 + associate_public_ip_address = false（main.tf 已改）",
         "# 由 scripts/deploy/tf-prepare.sh 按 config.yml 生成；要改就改 config.yml 再重跑。",
         "",
-        "region        = %s" % q(cfg["region"]),
-        "instance_type = %s" % q(cfg["instance_type"]),
-        "ami_id        = %s" % q(cfg["ami_id"]),
-        "subnet_id     = %s" % q(cfg["subnet_id"]),
+        "region        = %s" % q(n["region"]),
+        "instance_type = %s" % q(n["instance_type"]),
+        "ami_id        = %s" % q(n["ami_id"]),
+        "subnet_id     = %s" % q(n["subnet_id"]),
         "",
         "pcr0 = %s" % q(pcrs["PCR0"]),
         "pcr1 = %s" % q(pcrs["PCR1"]),
@@ -155,12 +152,12 @@ def render_tfvars(cfg, a):
         "security_group_name = %s" % q("signer-node-security-group-" + n["node_key"]),
         "instance_name       = %s" % q("signer-instance-" + n["node_key"]),
         "mark_bucket         = %s" % q(n["mark_bucket"]),
-        "mark_min_lock_days  = %d" % cfg["mark_min_lock_days"],
+        "mark_min_lock_days  = %d" % n["mark_min_lock_days"],
         "",
-        "entry_cidrs = %s            # 签名客户端（gateway/工作机）所在网段" % hcl_list(cfg["entry_cidrs"]),
+        "entry_cidrs = %s            # 签名客户端（gateway/工作机）所在网段" % hcl_list(n["entry_cidr"]),
         "entry_port  = 7100",
         "ssh_public_key = %s" % q(pubkey),
-        "ssh_cidrs      = %s       # 仅工作机私网 IP（SSH 走跳板）" % hcl_list(cfg["ssh_cidrs"]),
+        "ssh_cidrs      = %s       # 仅工作机私网 IP（SSH 走跳板）" % hcl_list(n["ssh_cidr"]),
         "",
     ])
 
@@ -200,7 +197,7 @@ def render_cluster_conf(cfg, a):
     pcrs = read_pcrs(a.pcrs_file)
     nodes = read_nodes(a.nodes, ("kms_key_arn", "kms_key_creation_date"))
     if [n["node_key"] for n in nodes] != cfg["node_keys"]:
-        fail("节点数据的顺序或名字与 config.yml 的 node_keys 不一致")
+        fail("节点数据的顺序或名字与 config.yml 的 nodes 不一致")
     try:
         with open(a.chain_lines, encoding="utf-8") as f:
             chain_lines = f.read().rstrip("\n").split("\n")
@@ -210,9 +207,9 @@ def render_cluster_conf(cfg, a):
         fail("读不了输入文件: %s" % e)
     if not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", ca):
         fail("%s 不是一行 base64（allowed_client_ca）" % cfg["allowed_client_ca_file"])
-    for n in nodes:
-        if not n["kms_key_arn"].startswith("arn:aws:kms:%s:" % cfg["region"]):
-            fail("节点 %s 的 kms_key_arn 不在区域 %s: %s" % (n["node_key"], cfg["region"], n["kms_key_arn"]))
+    for n, cfg_node in zip(nodes, cfg["nodes"]):
+        if not n["kms_key_arn"].startswith("arn:aws:kms:%s:" % cfg_node["region"]):
+            fail("节点 %s 的 kms_key_arn 不在区域 %s: %s" % (n["node_key"], cfg_node["region"], n["kms_key_arn"]))
         if not RFC3339.fullmatch(n["kms_key_creation_date"]):
             fail("节点 %s 的 kms_key_creation_date 不是 RFC 3339（UTC）: %s" % (n["node_key"], n["kms_key_creation_date"]))
 
@@ -254,14 +251,14 @@ def render_cluster_conf(cfg, a):
         "deposit_policy.withdrawal_credentials = %s" % cfg["withdrawal_cred"],
         "deposit_policy.allowed_deposit_amounts = 32 ETH",
     ]
-    for i, n in enumerate(nodes):
+    for n, cfg_node in zip(nodes, cfg["nodes"]):
         out += [
             "",
             "[signer %s]" % n["node_key"],
             "platform = nitro",
-            "slashing_log_store.bucket = %s" % cfg["mark_bucket"][i],
-            "slashing_log_store.region = %s" % cfg["region"],
-            "sealing_key_release.region = %s" % cfg["region"],
+            "slashing_log_store.bucket = %s" % cfg_node["mark_bucket"],
+            "slashing_log_store.region = %s" % cfg_node["region"],
+            "sealing_key_release.region = %s" % cfg_node["region"],
             "sealing_key_release.kms_key_id = %s" % n["kms_key_arn"],
             "sealing_key_release.kms_key_creation_date = %s" % n["kms_key_creation_date"],
         ]
@@ -290,10 +287,10 @@ def chain_pin(path):
 
 
 def all_nodes(cfg, path, need=()):
-    """The node data, which must have one entry per node_key, in that order."""
+    """The node data, which must have one entry per node, in that order."""
     nodes = read_nodes(path, need)
     if [n["node_key"] for n in nodes] != cfg["node_keys"]:
-        fail("节点数据 %s 的名字或顺序与 config.yml 的 node_keys 不一致" % path)
+        fail("节点数据 %s 的名字或顺序与 config.yml 的 nodes 不一致" % path)
     return nodes
 
 
@@ -370,9 +367,11 @@ def render_cloud_json(cfg, a):
     pcrs, nodes = read_pcrs(a.pcrs_file), all_nodes(cfg, a.nodes, ("setup_sha256",))
     try:
         i = int(a.node_index)
+        if i < 0:
+            raise IndexError
         n = nodes[i]
     except (TypeError, ValueError, IndexError):
-        fail("node-index %s 超出范围（node_keys 有 %d 项）" % (a.node_index, len(cfg["node_keys"])))
+        fail("node-index %s 超出范围（nodes 有 %d 项）" % (a.node_index, len(cfg["node_keys"])))
     # signer-admin reaches a signer with the admin client certificate (signer-admin/cluster)
     conn = {
         "address": "tcp:%s:7100" % n["private_ip"],

@@ -35,8 +35,12 @@ need_file() { [ -s "$1" ] || die "缺少文件: $1"$'\n'"  → $2"; }
 dir="$(readlink -f "$TF_DIR_ARG")"
 [ -d "$dir" ] || die "目录不存在: $TF_DIR_ARG"
 nk=""
+n_region=""
 for ((i = 0; i < $(cfg_count node_keys); i++)); do
-  [ "$(cfg_at tf_dir "$i")" = "$dir" ] && nk="$(cfg_at node_keys "$i")"
+  if [ "$(cfg_at tf_dir "$i")" = "$dir" ]; then
+    nk="$(cfg_at node_keys "$i")"
+    n_region="$(cfg_at node_region "$i")"
+  fi
 done
 [ -n "$nk" ] || die "$dir 不是这份配置里任何一个节点的 Terraform 目录（应当是 <out_dir>/deploy-<node_key>）"
 
@@ -75,20 +79,20 @@ pcr3="$(cd "$SRC" && bash scripts/kms-policy.sh pcr3 "$parent_arn")" ||
 [[ "$pcr3" =~ ^[0-9a-f]{96}$ ]] || die "pcr3 不是 96 位十六进制: '$pcr3'"
 
 # ---- 实例 ----
-describe() { aws ec2 describe-instances --instance-ids "$instance_id" --output json; }
+describe() { aws ec2 describe-instances --region "$n_region" --instance-ids "$instance_id" --output json; }
 inst="$(jq -c '.Reservations[0].Instances[0] // empty' <<<"$(describe)")"
 [ -n "$inst" ] || die "找不到实例 $instance_id（可能已经被终止）"
 state="$(jq -r '.State.Name' <<<"$inst")"
 [ "$state" = running ] ||
-  die "实例 $instance_id 的状态是 $state，不是 running。脚本不会替你启动或停止实例"$'\n'"  → stopped 的实例先启动: aws ec2 start-instances --instance-ids $instance_id"
+  die "实例 $instance_id 的状态是 $state，不是 running。脚本不会替你启动或停止实例"$'\n'"  → stopped 的实例先启动: aws ec2 start-instances --region $n_region --instance-ids $instance_id"
 inst_arch="$(jq -r '.Architecture' <<<"$inst")"
 [ "$inst_arch" = "$ARCH_WANT" ] ||
   die "实例 $instance_id 的架构是 $inst_arch，而构建的产物是 $ARCH 的，不能用"$'\n'"  → 换与 arch 一致的 AMI / 机型后重新部署这个节点"
 IP="$(jq -r '.PrivateIpAddress // ""' <<<"$inst")"
 [ -n "$IP" ] || die "实例 $instance_id 没有私网 IP"
 itype="$(jq -r '.InstanceType' <<<"$inst")"
-VCPU="$(aws ec2 describe-instance-types --instance-types "$itype" --output json | jq -r '.InstanceTypes[0].VCpuInfo.DefaultVCpus // 0')"
-log_info "节点 $nk: 实例 $instance_id（$itype，$VCPU vCPU），私网 IP $IP"
+VCPU="$(aws ec2 describe-instance-types --region "$n_region" --instance-types "$itype" --output json | jq -r '.InstanceTypes[0].VCpuInfo.DefaultVCpus // 0')"
+log_info "节点 $nk（$n_region）: 实例 $instance_id（$itype，$VCPU vCPU），私网 IP $IP"
 
 # ---- 暂存：这次要放到实例上的全部文件 ----
 STAGE="$OUT_DIR/stage/$nk"
@@ -266,7 +270,7 @@ for ((t = 0; t < 60; t++)); do
 done
 if [ "$ready" != yes ]; then
   log_err "最后一次的 ssh 报错: $err"
-  die "5 分钟内连不上 $SSH_USER@$IP"$'\n'"  → 核对: 本机地址在 ssh_cidrs 里；$SSH_PUB 就是 terraform.tfvars 里的 ssh_public_key；实例用的 AMI 的用户名是 ec2-user"
+  die "5 分钟内连不上 $SSH_USER@$IP"$'\n'"  → 核对: 本机地址在节点 $nk 的 ssh_cidr 里；$SSH_PUB 就是 terraform.tfvars 里的 ssh_public_key；实例用的 AMI 的用户名是 ec2-user"
 fi
 remote_arch="$(ssh_node uname -m)"
 [ "$remote_arch" = "$ARCH" ] || die "实例上的 uname -m 是 $remote_arch，与配置的 arch（$ARCH）不一致"

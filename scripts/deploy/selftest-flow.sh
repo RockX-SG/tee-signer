@@ -146,7 +146,17 @@ case "${args[0]:-} ${args[1]:-}" in
     if [ "$REGION" = us-east-1 ]; then printf '{"LocationConstraint":null}\n'
     else printf '{"LocationConstraint":"%s"}\n' "$REGION"; fi ;;
   "s3api get-object-lock-configuration")
-    printf '{"ObjectLockConfiguration":{"ObjectLockEnabled":"Enabled","Rule":{"DefaultRetention":{"Mode":"COMPLIANCE","Days":30}}}}\n' ;;
+    b="$(val --bucket)"
+    if [ -f "$ST/bucket-retention-$b.json" ]; then
+      jq -n --slurpfile cfg "$ST/bucket-retention-$b.json" '{ObjectLockConfiguration: $cfg[0]}'
+    elif [ -f "$ST/bucket-no-retention" ] && [ "$b" = org-marks-calvin ]; then
+      printf '{"ObjectLockConfiguration":{"ObjectLockEnabled":"Enabled"}}\n'
+    else
+      printf '{"ObjectLockConfiguration":{"ObjectLockEnabled":"Enabled","Rule":{"DefaultRetention":{"Mode":"COMPLIANCE","Days":30}}}}\n'
+    fi ;;
+  "s3api put-object-lock-configuration")
+    b="$(val --bucket)"
+    printf '%s\n' "$(val --object-lock-configuration)" >"$ST/bucket-retention-$b.json" ;;
   "s3api get-bucket-lifecycle-configuration")
     echo "An error occurred (NoSuchLifecycleConfiguration) when calling the GetBucketLifecycleConfiguration operation: The lifecycle configuration for the specified bucket does not exist" >&2
     exit 254 ;;
@@ -760,6 +770,20 @@ if step tf-apply e3 -c "$SB/config.yml" && :; then bad "tf-apply：没有终端�
 fi
 rm -f "$SB/state/plan-update-role"
 step tf-prepare e3q -c "$SB/config.yml" || bad "tf-prepare（恢复成没有变更的 plan）: $(tail -n 4 "$SB/logs/e3q")"
+# E10 桶开启了 Object Lock 但未设置默认保留期：无终端时拒绝并提示命令，有终端确认后自动补设
+touch "$SB/state/bucket-no-retention"
+if step tf-prepare e10a -c "$SB/config.yml" && :; then bad "tf-prepare：桶未设默认保留期、无终端时不该自动设置"; else
+  if has "$SB/logs/e10a" "需要人工确认" && has "$SB/logs/e10a" "put-object-lock-configuration" && [ ! -e "$SB/state/bucket-retention-org-marks-calvin.json" ]; then
+    ok "tf-prepare：桶开启 Object Lock 但未设默认保留期、无终端 → 拒绝并给出手动命令"
+  else bad "tf-prepare（无默认保留期、无终端）: $(tail -n 8 "$SB/logs/e10a")"; fi
+fi
+if run e10b PTY -- -c "$SB/config.yml" --only tf-prepare && clean "$SB/logs/e10b" &&
+  has "$SB/logs/e10b" "已为桶 org-marks-calvin 设置默认保留期（COMPLIANCE 30 天）" &&
+  jq -e '.ObjectLockEnabled == "Enabled" and .Rule.DefaultRetention.Mode == "COMPLIANCE" and .Rule.DefaultRetention.Days == 30' \
+    "$SB/state/bucket-retention-org-marks-calvin.json" >/dev/null 2>&1; then
+  ok "tf-prepare：人工确认后自动补设默认保留期并复核通过"
+else bad "tf-prepare（确认后自动补设默认保留期）: $(grep -v '^\s*$' "$SB/logs/e10b" | tr -d '\r' | tail -n 10)"; fi
+rm -f "$SB/state/bucket-no-retention" "$SB/state/bucket-retention-org-marks-calvin.json"
 # 下面这些要有 C 里装好的实例和生成的配置。
 installed_checks() {
 # E4 服务在运行时，setup 不同

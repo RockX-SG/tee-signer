@@ -49,21 +49,38 @@ log_info "PCR 记录: $PCRS（PCR0 $(read_pcr "$PCRS" PCR0 | cut -c1-16)…）"
 # check_bucket 节点名 桶 区域 最短保留天数：apply 会把整份桶策略写进去，之后有些事就改不回来了，所以先看清楚。
 check_bucket() {
   local nk=$1 b=$2 region=$3 min_lock=$4 loc ol mode days enabled err lock_hint
+  lock_hint='{"ObjectLockEnabled":"Enabled","Rule":{"DefaultRetention":{"Mode":"COMPLIANCE","Days":'$min_lock'}}}'
   if ! loc="$(aws s3api get-bucket-location --region "$region" --bucket "$b" --output json 2>&1)"; then
     log_err "$loc"
-    lock_hint='{"ObjectLockEnabled":"Enabled","Rule":{"DefaultRetention":{"Mode":"COMPLIANCE","Days":'$min_lock'}}}'
-    die "节点 $nk：取不到桶 $b 的位置（它不存在，或当前凭证没有权限）"$'\n'"  → 先创建这个桶并开启 Object Lock（COMPLIANCE 默认保留期，天数不少于 mark_min_lock_days = $min_lock）。做法见 docs/deploy-walkthrough.md 的 5.2 节，命令是:"$'\n'"      aws s3api create-bucket --bucket $b --region $region --create-bucket-configuration LocationConstraint=$region"$'\n'"      aws s3api put-object-lock-configuration --bucket $b --object-lock-configuration '$lock_hint'"
+    die "节点 $nk：取不到桶 $b 的位置（它不存在，或当前凭证没有权限）"$'\n'"  → 先创建这个桶并开启 Object Lock（COMPLIANCE 默认保留期，天数不少于 mark_min_lock_days = $min_lock）。做法见 docs/deploy-walkthrough.md 的 5.2 节，命令是:"$'\n'"      aws s3api create-bucket --bucket $b --region $region --create-bucket-configuration LocationConstraint=$region"$'\n'"      aws s3api put-object-lock-configuration --region $region --bucket $b --object-lock-configuration '$lock_hint'"
   fi
   loc="$(jq -r '.LocationConstraint | if . == null or . == "" then "us-east-1" else . end' <<<"$loc")"
   [ "$loc" = "$region" ] ||
     die "节点 $nk：桶 $b 在区域 $loc，实例在 $region"$'\n'"  → 换一个在 $region 的桶（enclave 只经 vsock-proxy 访问本区域的 S3）"
   ol="$(aws s3api get-object-lock-configuration --region "$region" --bucket "$b" --output json)" ||
     die "节点 $nk：桶 $b 没有开启 Object Lock（见上面的 aws 报错）"$'\n'"  → runner 的 slashing 日志要求桶有 Object Lock；新建桶时就要开启，已经存在的桶补不了"
-  enabled="$(jq -r '.ObjectLockConfiguration.ObjectLockEnabled' <<<"$ol")"
-  mode="$(jq -r '.ObjectLockConfiguration.Rule.DefaultRetention.Mode // "（没有默认保留期）"' <<<"$ol")"
-  days="$(jq -r '.ObjectLockConfiguration.Rule.DefaultRetention | (.Days // 0) + (.Years // 0) * 365' <<<"$ol")"
+  enabled="$(jq -r '.ObjectLockConfiguration.ObjectLockEnabled // ""' <<<"$ol")"
+  mode="$(jq -r '.ObjectLockConfiguration.Rule.DefaultRetention.Mode // ""' <<<"$ol")"
+  days="$(jq -r '(.ObjectLockConfiguration.Rule.DefaultRetention // {}) | (.Days // 0) + (.Years // 0) * 365' <<<"$ol")"
+  if [ "$enabled" = Enabled ] && [ -z "$mode" ]; then
+    log_warn "节点 $nk：桶 $b 已开启 Object Lock，但尚未设置默认保留期（需要 COMPLIANCE，至少 $min_lock 天）"
+    log_note "将执行: aws s3api put-object-lock-configuration --region $region --bucket $b --object-lock-configuration '$lock_hint'"
+    if confirm "现在为桶 $b 设置默认保留期（COMPLIANCE，$min_lock 天）？"; then
+      aws s3api put-object-lock-configuration --region "$region" --bucket "$b" \
+        --object-lock-configuration "$lock_hint" ||
+        die "节点 $nk：为桶 $b 设置默认保留期失败（见上面的 aws 报错）"$'\n'"  → 当前凭证需要 s3:PutBucketObjectLockConfiguration 权限，或手动执行:"$'\n'"      aws s3api put-object-lock-configuration --region $region --bucket $b --object-lock-configuration '$lock_hint'"
+      ol="$(aws s3api get-object-lock-configuration --region "$region" --bucket "$b" --output json)" ||
+        die "节点 $nk：设置后重新读取桶 $b 的 Object Lock 配置失败"
+      enabled="$(jq -r '.ObjectLockConfiguration.ObjectLockEnabled // ""' <<<"$ol")"
+      mode="$(jq -r '.ObjectLockConfiguration.Rule.DefaultRetention.Mode // ""' <<<"$ol")"
+      days="$(jq -r '(.ObjectLockConfiguration.Rule.DefaultRetention // {}) | (.Days // 0) + (.Years // 0) * 365' <<<"$ol")"
+      log_ok "节点 $nk：已为桶 $b 设置默认保留期（$mode $days 天）"
+    else
+      die "节点 $nk：桶 $b 尚未设置默认保留期，未做改动。手动设置命令:"$'\n'"      aws s3api put-object-lock-configuration --region $region --bucket $b --object-lock-configuration '$lock_hint'"
+    fi
+  fi
   if [ "$enabled" != Enabled ] || [ "$mode" != COMPLIANCE ]; then
-    die "节点 $nk：桶 $b 的 Object Lock 是 $enabled、默认保留模式 $mode（需要 Enabled + COMPLIANCE）"
+    die "节点 $nk：桶 $b 的 Object Lock 是 ${enabled:-未开启}、默认保留模式 ${mode:-（没有默认保留期）}（需要 Enabled + COMPLIANCE）"
   fi
   [ "$days" -ge "$min_lock" ] ||
     die "节点 $nk：桶 $b 的默认保留期是 $days 天，小于 mark_min_lock_days（$min_lock）"$'\n'"  → 把 config.yml 中节点 $nk 的 mark_min_lock_days 调到不大于这个天数"

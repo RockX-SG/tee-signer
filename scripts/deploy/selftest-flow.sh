@@ -140,6 +140,7 @@ case "${args[0]:-} ${args[1]:-}" in
     jq --arg id "$(val --instance-ids)" '
       . as $all | [$all | to_entries[] | select(.value.id == $id)][0].value as $n
       | {Reservations: [{Instances: [{InstanceId: $n.id, InstanceType: $n.type, Architecture: $n.arch,
+          IamInstanceProfile: {Arn: ("arn:aws:iam::111122223333:instance-profile/" + $n.role)},
           EnclaveOptions: {Enabled: true}, PrivateIpAddress: $n.ip, State: {Name: $n.state}}]}]}' "$ST/instances.json" ;;
   "ec2 wait ") : ;;
   "kms describe-key")
@@ -250,11 +251,11 @@ case "${args[0]}" in
         key_pair_name: {value: ("signer-node-operator-" + $nk), type: "string"}}}' >"$dir/terraform.tfstate.stub"
       mv "$dir/terraform.tfstate.stub" "$dir/terraform.tfstate"
       if [ -f "$ST/instances.json" ]; then
-        jq --arg nk "$nk" --arg id "$id" --arg ip "$ip" --arg t "$itype" --arg a "$aws_arch" \
-          '. + {($nk): {id: $id, ip: $ip, type: $t, arch: $a, state: "running"}}' "$ST/instances.json" >"$ST/instances.json.stub"
+        jq --arg nk "$nk" --arg id "$id" --arg ip "$ip" --arg t "$itype" --arg a "$aws_arch" --arg role "$role" \
+          '. + {($nk): {id: $id, ip: $ip, type: $t, arch: $a, role: $role, state: "running"}}' "$ST/instances.json" >"$ST/instances.json.stub"
       else
-        jq -n --arg nk "$nk" --arg id "$id" --arg ip "$ip" --arg t "$itype" --arg a "$aws_arch" \
-          '{($nk): {id: $id, ip: $ip, type: $t, arch: $a, state: "running"}}' >"$ST/instances.json.stub"
+        jq -n --arg nk "$nk" --arg id "$id" --arg ip "$ip" --arg t "$itype" --arg a "$aws_arch" --arg role "$role" \
+          '{($nk): {id: $id, ip: $ip, type: $t, arch: $a, role: $role, state: "running"}}' >"$ST/instances.json.stub"
       fi
       mv "$ST/instances.json.stub" "$ST/instances.json"
     fi
@@ -344,14 +345,12 @@ if [ ! -f "$r/svc/active" ]; then echo "[]"; exit 0; fi
 tf="$(ls "$SANDBOX"/out*/deploy-"$SB_NODE"/terraform.tfvars 2>/dev/null | head -n 1)"
 [ -n "$tf" ] || { echo "桩件 nitro-cli：找不到节点 $SB_NODE 的 terraform.tfvars" >&2; exit 1; }
 python3 - "$tf" "$SANDBOX/state/tamper-pcr" <<'PY'
-import hashlib, json, os, re, sys
+import json, os, re, sys
 tf, tamper = open(sys.argv[1]).read(), os.path.exists(sys.argv[2])
 pcr = lambda i: re.search(r'^pcr%d\s*=\s*"([0-9a-f]+)"' % i, tf, re.M).group(1)
-role = re.search(r'^parent_role_name\s*=\s*"([^"]+)"', tf, re.M).group(1)
 m = {"PCR%d" % i: pcr(i) for i in range(3)}
 if tamper:
     m["PCR0"] = "00" * 48
-m["PCR3"] = hashlib.sha384(b"\0" * 48 + ("arn:aws:iam::111122223333:role/" + role).encode()).hexdigest()
 print(json.dumps([{"EnclaveID": "i-0000000000000000000000000000000-enc0123456789abcdef0", "ProcessID": 4242,
                    "State": "RUNNING", "Measurements": m}]))
 PY
@@ -786,7 +785,7 @@ if step install-runner e7 -c "$SB/config.yml" "$SB/out/deploy-ivy" && :; then ba
   has "$SB/logs/e7" "PCR 与预期不一致" && ok "install-runner：enclave 的 PCR 与构建记录不一致时报错" || bad "install-runner（PCR 不一致）: $(tail -n 10 "$SB/logs/e7")"
 fi
 rm -f "$SB/state/tamper-pcr"
-step install-runner e7ok -c "$SB/config.yml" "$SB/out/deploy-ivy" && has "$SB/logs/e7ok" "PCR0–PCR3 与构建记录一致" &&
+step install-runner e7ok -c "$SB/config.yml" "$SB/out/deploy-ivy" && has "$SB/logs/e7ok" "PCR0–PCR2 与构建记录一致" &&
   ok "install-runner：PCR 恢复一致后通过" || bad "install-runner（PCR 恢复后）: $(tail -n 8 "$SB/logs/e7ok")"
 # E6 已有的 gateway.yml 被改过：没有终端就不覆盖
 printf '# 改过的配置，不能被脚本悄悄覆盖\n' >>"$SB/out/gateway/gateway.yml"

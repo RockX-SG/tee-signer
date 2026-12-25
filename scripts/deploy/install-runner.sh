@@ -74,9 +74,6 @@ tf_pub="$(sed -n -E 's/^ssh_public_key = "(.*)"$/\1/p' "$dir/terraform.tfvars")"
 outputs="$(tf_outputs "$dir")"
 instance_id="$(tf_req "$outputs" instance_id)"
 parent_arn="$(tf_req "$outputs" parent_role_arn)"
-pcr3="$(cd "$SRC" && bash scripts/kms-policy.sh pcr3 "$parent_arn")" ||
-  die "kms-policy.sh pcr3 失败"
-[[ "$pcr3" =~ ^[0-9a-f]{96}$ ]] || die "pcr3 不是 96 位十六进制: '$pcr3'"
 
 # ---- 实例 ----
 describe() { aws ec2 describe-instances --region "$n_region" --instance-ids "$instance_id" --output json; }
@@ -88,6 +85,10 @@ state="$(jq -r '.State.Name' <<<"$inst")"
 inst_arch="$(jq -r '.Architecture' <<<"$inst")"
 [ "$inst_arch" = "$ARCH_WANT" ] ||
   die "实例 $instance_id 的架构是 $inst_arch，而构建的产物是 $ARCH 的，不能用"$'\n'"  → 换与 arch 一致的 AMI / 机型后重新部署这个节点"
+want_profile="${parent_arn/:role\//:instance-profile/}"
+inst_profile="$(jq -r '.IamInstanceProfile.Arn // ""' <<<"$inst")"
+[ "$inst_profile" = "$want_profile" ] ||
+  die "实例 $instance_id 的实例配置文件是 ${inst_profile:-（空）}，预期 $want_profile（决定 enclave 的 PCR3）"$'\n'"  → 确认实例是用父进程角色 $parent_arn 启动的"
 IP="$(jq -r '.PrivateIpAddress // ""' <<<"$inst")"
 [ -n "$IP" ] || die "实例 $instance_id 没有私网 IP"
 itype="$(jq -r '.InstanceType' <<<"$inst")"
@@ -298,7 +299,7 @@ case "$rc" in
   *) die "节点 $nk：实例上的安装脚本失败（退出码 $rc，输出见上）。" ;;
 esac
 
-# ---- 核对：enclave 在运行，PCR0–3 与预期一致 ----
+# ---- 核对：enclave 在运行，PCR0–2 与构建记录一致（nitro-cli describe-enclaves 只报 PCR0–2；PCR3 由实例 IAM 角色在运行时写入 attestation） ----
 show_diagnostics() {
   log_err "节点 $nk：signer-runner 的状态和最近的日志："
   ssh_node 'systemctl status signer-runner --no-pager -n 0 2>&1 | sed -n "1,14p"; echo "--- journalctl -u signer-runner（最近 40 行）"; sudo journalctl -u signer-runner -n 40 --no-pager 2>&1; echo "--- last-exit.txt"; sudo cat /var/lib/signer-runner/last-exit.txt 2>/dev/null || echo "(没有 last-exit.txt)"' >&2 ||
@@ -325,13 +326,11 @@ for p in 0 1 2; do
   want="$(read_pcr "$PCRS" "PCR$p")"
   [ "$got" = "$want" ] || bad+="PCR$p: 实例上是 $got，构建记录（$PCRS）是 $want"$'\n'
 done
-got="$(jq -r '.[0].Measurements.PCR3' <<<"$out")"
-[ "$got" = "$pcr3" ] || bad+="PCR3: 实例上是 $got，父进程角色 $parent_arn 应当是 $pcr3（实例是不是用这个 IAM 角色启动的？）"
 if [ -n "$bad" ]; then
   show_diagnostics
   die "节点 $nk 的 enclave 在运行，但 PCR 与预期不一致，不要让这个节点上线:"$'\n'"$bad"$'\n'"  → 不要按实例上的 PCR 去改 KMS 策略；对照构建记录排查（docs: platform-aws/deploy/README.md「Check the PCRs on the parent」）"
 fi
 
-log_ok "节点 $nk 安装完成：signer-runner 已启用，enclave 在运行，PCR0–PCR3 与构建记录一致"
+log_ok "节点 $nk 安装完成：signer-runner 已启用，enclave 在运行，PCR0–PCR2 与构建记录一致"
 log_note "实例 $instance_id，私网 IP $IP，签名入口 $IP:7100"
 log_note "服务日志: ssh -i $SSH_KEY $SSH_USER@$IP 'sudo journalctl -u signer-runner -n 50'"
